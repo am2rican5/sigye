@@ -255,7 +255,7 @@ pub fn render_centered_text(frame: &mut Frame, area: Rect, text: &str, color: Co
             break;
         }
         buf.set_stringn(x, area.y, word, usize::from(remaining), style);
-        x = x.saturating_add(Span::raw(word).width() as u16 + 1);
+        x = x.saturating_add((Span::raw(word).width() as u16).saturating_add(1));
     }
 }
 

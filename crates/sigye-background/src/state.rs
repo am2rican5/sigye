@@ -345,6 +345,89 @@ mod tests {
         terminal.backend().buffer().clone()
     }
 
+    /// Petals and wind streaks are plotted one by one, where they used to be looked
+    /// up for each cell. The lookup is the specification: a cell shows the first petal
+    /// or streak in the list that covers it, and is blanked (keeping its colour) where
+    /// none does. Drawn over a frame that is already full, in a viewport away from
+    /// the origin, with every cell covered more than once.
+    #[test]
+    fn plotted_petals_and_streaks_match_a_search_of_every_cell() {
+        use ratatui::{TerminalOptions, Viewport, layout::Rect, style::Color};
+
+        let area = Rect::new(3, 2, 9, 5);
+        let cells = usize::from(area.width * area.height);
+        let petals: Vec<sakura::Petal> = (0..cells * 2)
+            .map(|i| sakura::Petal {
+                x: 0.0,
+                y: (i % 5) as f32,
+                base_x: (i % 9) as f32,
+                sway_phase: 0.0,
+                char_idx: i,
+                color_idx: i / 3,
+            })
+            .collect();
+        let wind_streaks: Vec<weather::WindStreak> = (0..20)
+            .map(|i| weather::WindStreak {
+                x: (i * 2 % 13) as f32 + 0.5,
+                y: (i % 5) as u16,
+                speed: 1.0,
+                length: 3 + (i % 4) as u8,
+                char_seed: i,
+            })
+            .collect();
+
+        for style in [BackgroundStyle::CherryBlossom, BackgroundStyle::Windy] {
+            let mut state = BackgroundState {
+                petals: petals.clone(),
+                wind_streaks: wind_streaks.clone(),
+                last_width: area.width,
+                last_height: area.height,
+                ..seeded(7)
+            };
+            let options = TerminalOptions {
+                viewport: Viewport::Fixed(area),
+            };
+            let mut terminal = Terminal::with_options(TestBackend::new(20, 10), options).unwrap();
+            terminal
+                .draw(|frame| {
+                    let buffer = frame.buffer_mut();
+                    for cell in &mut buffer.content {
+                        cell.set_char('X').set_fg(Color::Red);
+                    }
+                    state.render(frame, style, 0, AnimationSpeed::Medium, None);
+                })
+                .unwrap();
+
+            let mut contested = 0;
+            for y in 0..area.height {
+                for x in 0..area.width {
+                    // Everything the old per-cell search would have found here, in
+                    // list order.
+                    let found: Vec<(char, Color)> = if style == BackgroundStyle::Windy {
+                        let on_row = state.wind_streaks.iter().filter(|s| s.y == y);
+                        on_row.filter_map(|s| weather::wind_cell(s, x, 0)).collect()
+                    } else {
+                        let here = state.petals.iter().filter_map(sakura::petal_cell);
+                        here.filter(|&(px, py, ..)| (px, py) == (i32::from(x), i32::from(y)))
+                            .map(|(_, _, ch, color)| (ch, color))
+                            .collect()
+                    };
+                    contested += usize::from(found.iter().any(|other| *other != found[0]));
+
+                    let (ch, color) = found.first().copied().unwrap_or((' ', Color::Red));
+                    let cell = &terminal.backend().buffer()[(area.x + x, area.y + y)];
+                    assert_eq!(
+                        (cell.symbol(), cell.fg),
+                        (ch.to_string().as_str(), color),
+                        "{style:?} at ({x}, {y})"
+                    );
+                }
+            }
+            // The order only shows where two different things want the same cell.
+            assert!(contested > 0, "{style:?}: no cell was contested");
+        }
+    }
+
     /// Regression property for the empty-terminal panic, widened from the stateful
     /// styles at three sizes to every style at every size up to 12 x 12 (plus a few
     /// extreme shapes), at several times and system loads, in every order.

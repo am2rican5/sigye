@@ -1,10 +1,9 @@
 //! Matrix rain animation (stateful).
 
-use ratatui::{
-    style::{Color, Style},
-    text::Span,
-};
+use ratatui::style::Color;
 use sigye_core::AnimationSpeed;
+
+use super::Cell;
 
 use crate::chars::MATRIX_CHARS;
 
@@ -57,12 +56,12 @@ pub fn update(columns: &mut [MatrixColumn], delta_ms: u64, height: u16, speed: A
 }
 
 /// Render a matrix rain character.
-pub fn render_char(columns: &[MatrixColumn], x: u16, y: u16) -> Span<'static> {
+pub fn render_char(columns: &[MatrixColumn], x: u16, y: u16) -> Cell {
     let x = x as usize;
     let y = y as f32;
 
     if x >= columns.len() {
-        return Span::raw(" ");
+        return None;
     }
 
     let col = &columns[x];
@@ -86,8 +85,8 @@ pub fn render_char(columns: &[MatrixColumn], x: u16, y: u16) -> Span<'static> {
             Color::Rgb(0, g, 0)
         };
 
-        Span::styled(ch.to_string(), Style::new().fg(color))
+        Some((ch, color))
     } else {
-        Span::raw(" ")
+        None
     }
 }

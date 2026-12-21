@@ -1,21 +1,15 @@
 //! Stateless background animations (computed from position and time only).
 
-use ratatui::{
-    style::{Color, Style},
-    text::Span,
-};
+use ratatui::style::Color;
 use sigye_core::AnimationSpeed;
+
+use super::Cell;
 
 use crate::chars::{FROST_CHARS, STAR_CHARS};
 use crate::color::hsl_to_rgb;
 
 /// Render a starfield character using pseudo-random twinkling.
-pub fn render_starfield_char(
-    x: u16,
-    y: u16,
-    elapsed_ms: u64,
-    speed: AnimationSpeed,
-) -> Span<'static> {
+pub fn render_starfield_char(x: u16, y: u16, elapsed_ms: u64, speed: AnimationSpeed) -> Cell {
     let x = x as usize;
     let y = y as usize;
     let period = speed.star_twinkle_period_ms();
@@ -39,9 +33,9 @@ pub fn render_starfield_char(
             _ => Color::Rgb(150, 150, 200), // Bright
         };
 
-        Span::styled(ch.to_string(), Style::new().fg(color))
+        Some((ch, color))
     } else {
-        Span::raw(" ")
+        None
     }
 }
 
@@ -53,7 +47,7 @@ pub fn render_gradient_char(
     height: u16,
     elapsed_ms: u64,
     speed: AnimationSpeed,
-) -> Span<'static> {
+) -> Cell {
     let period = speed.gradient_scroll_period_ms();
     let time_phase = (elapsed_ms % period) as f32 / period as f32;
 
@@ -81,11 +75,7 @@ pub fn render_gradient_char(
 
     let color = hsl_to_rgb(base_hue, 0.7, 0.15 + intensity * 0.2);
 
-    if ch == ' ' {
-        Span::raw(" ")
-    } else {
-        Span::styled(ch.to_string(), Style::new().fg(color))
-    }
+    if ch == ' ' { None } else { Some((ch, color)) }
 }
 
 /// Render a frost crystal character.
@@ -96,7 +86,7 @@ pub fn render_frost_char(
     height: u16,
     elapsed_ms: u64,
     speed: AnimationSpeed,
-) -> Span<'static> {
+) -> Cell {
     let x_f = x as f32;
     let y_f = y as f32;
     let w_f = width as f32;
@@ -116,7 +106,7 @@ pub fn render_frost_char(
     let max_frost_depth = (w_f.min(h_f) / 3.0) * growth_factor;
 
     if edge_dist > max_frost_depth {
-        return Span::raw(" ");
+        return None;
     }
 
     // Crystal pattern using pseudo-random based on position
@@ -127,7 +117,7 @@ pub fn render_frost_char(
     // Density decreases toward center
     let density_threshold = ((edge_dist / max_frost_depth) * 85.0) as usize;
     if seed % 100 > (100 - density_threshold).max(15) {
-        return Span::raw(" ");
+        return None;
     }
 
     // Character selection
@@ -150,7 +140,7 @@ pub fn render_frost_char(
     let g = (base_color.1 as f32 * shimmer) as u8;
     let b = (base_color.2 as f32 * shimmer) as u8;
 
-    Span::styled(ch.to_string(), Style::new().fg(Color::Rgb(r, g, b)))
+    Some((ch, Color::Rgb(r, g, b)))
 }
 
 /// Render an aurora borealis character.
@@ -161,7 +151,7 @@ pub fn render_aurora_char(
     height: u16,
     elapsed_ms: u64,
     speed: AnimationSpeed,
-) -> Span<'static> {
+) -> Cell {
     let x_norm = x as f32 / width.max(1) as f32;
     let y_norm = y as f32 / height.max(1) as f32;
 
@@ -183,7 +173,7 @@ pub fn render_aurora_char(
     let intensity = combined_wave * vertical_factor;
 
     if intensity < 0.15 {
-        return Span::raw(" ");
+        return None;
     }
 
     // Select character based on intensity
@@ -194,7 +184,7 @@ pub fn render_aurora_char(
     } else if intensity > 0.3 {
         '░'
     } else {
-        return Span::raw(" ");
+        return None;
     };
 
     // Aurora colors - cycle through greens, blues, purples
@@ -228,7 +218,7 @@ pub fn render_aurora_char(
     let g = (g as f32 * dimming) as u8;
     let b = (b as f32 * dimming) as u8;
 
-    Span::styled(ch.to_string(), Style::new().fg(Color::Rgb(r, g, b)))
+    Some((ch, Color::Rgb(r, g, b)))
 }
 
 /// Render a twilight dawn background character (golden hour - sunrise).
@@ -240,7 +230,7 @@ pub fn render_twilight_dawn_char(
     height: u16,
     elapsed_ms: u64,
     speed: AnimationSpeed,
-) -> Span<'static> {
+) -> Cell {
     let y_norm = y as f32 / height.max(1) as f32;
     let x_norm = x as f32 / width.max(1) as f32;
 
@@ -298,7 +288,7 @@ pub fn render_twilight_dawn_char(
         if seed % 100 < 3 {
             '·'
         } else {
-            return Span::raw(" ");
+            return None;
         }
     } else if y_norm < 0.6 {
         // Soft wispy clouds in mid-sky
@@ -308,7 +298,7 @@ pub fn render_twilight_dawn_char(
         if seed % 100 < cloud_threshold {
             '░'
         } else {
-            return Span::raw(" ");
+            return None;
         }
     } else {
         // Horizontal light rays emanating from horizon
@@ -318,7 +308,7 @@ pub fn render_twilight_dawn_char(
         if seed % 100 < ray_threshold {
             '─'
         } else {
-            return Span::raw(" ");
+            return None;
         }
     };
 
@@ -326,7 +316,7 @@ pub fn render_twilight_dawn_char(
     let g = (g as f32 * shimmer) as u8;
     let b = (b as f32 * shimmer) as u8;
 
-    Span::styled(ch.to_string(), Style::new().fg(Color::Rgb(r, g, b)))
+    Some((ch, Color::Rgb(r, g, b)))
 }
 
 /// Render a twilight dusk background character (sunset).
@@ -338,7 +328,7 @@ pub fn render_twilight_dusk_char(
     height: u16,
     elapsed_ms: u64,
     speed: AnimationSpeed,
-) -> Span<'static> {
+) -> Cell {
     let y_norm = y as f32 / height.max(1) as f32;
     let x_norm = x as f32 / width.max(1) as f32;
 
@@ -392,7 +382,7 @@ pub fn render_twilight_dusk_char(
         if seed % 100 < 5 {
             if seed.is_multiple_of(3) { '✦' } else { '·' }
         } else {
-            return Span::raw(" ");
+            return None;
         }
     } else if y_norm < 0.5 {
         // Vertical striations for atmospheric depth
@@ -402,7 +392,7 @@ pub fn render_twilight_dusk_char(
         if seed % 100 < striation_threshold {
             '│'
         } else {
-            return Span::raw(" ");
+            return None;
         }
     } else {
         // Color bands near horizon - layered sunset effect
@@ -412,7 +402,7 @@ pub fn render_twilight_dusk_char(
         if seed % 100 < band_threshold {
             if seed.is_multiple_of(3) { '▒' } else { '░' }
         } else {
-            return Span::raw(" ");
+            return None;
         }
     };
 
@@ -420,5 +410,5 @@ pub fn render_twilight_dusk_char(
     let g = (g as f32 * shimmer) as u8;
     let b = (b as f32 * shimmer) as u8;
 
-    Span::styled(ch.to_string(), Style::new().fg(Color::Rgb(r, g, b)))
+    Some((ch, Color::Rgb(r, g, b)))
 }

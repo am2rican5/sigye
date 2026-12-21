@@ -91,19 +91,14 @@ impl TimerMode {
             self.remaining_secs = self.duration_secs;
         }
     }
-}
 
-impl Mode for TimerMode {
-    fn display_mode(&self) -> DisplayMode {
-        DisplayMode::Timer
-    }
-
-    fn tick(&mut self, ctx: &mut RenderContext) {
+    /// Count down to `now`. Split from `tick` so tests can supply the clock.
+    fn tick_at(&mut self, now: Instant, ctx: &mut RenderContext) {
         if !self.running || self.completed {
             return;
         }
 
-        let elapsed_secs = self.last_tick.elapsed().as_secs() as u32;
+        let elapsed_secs = now.saturating_duration_since(self.last_tick).as_secs() as u32;
         if elapsed_secs >= 1 {
             // Advance by the whole seconds consumed, keeping the fraction for the next
             // tick. Resetting to `now` would drop it and run the timer slow.
@@ -122,6 +117,16 @@ impl Mode for TimerMode {
                 ctx.run_on_complete();
             }
         }
+    }
+}
+
+impl Mode for TimerMode {
+    fn display_mode(&self) -> DisplayMode {
+        DisplayMode::Timer
+    }
+
+    fn tick(&mut self, ctx: &mut RenderContext) {
+        self.tick_at(Instant::now(), ctx);
     }
 
     fn render(&self, frame: &mut Frame, ctx: &RenderContext) {
@@ -227,31 +232,62 @@ impl Mode for TimerMode {
 mod tests {
     use super::*;
 
+    /// Regression property for the unbounded timer duration: whatever minutes the
+    /// constructor, the settings dialog, `+`/`-` or the config are given, in any
+    /// order, the duration stays within 1-99 minutes and the config agrees with it.
     #[test]
     fn durations_stay_within_the_allowed_range() {
-        assert_eq!(TimerMode::new(0).duration_secs, 60);
-        assert_eq!(TimerMode::new(500).duration_secs, 99 * 60);
-
+        let range = MIN_MINS * 60..=MAX_MINS * 60;
+        let mins = (0..=200).chain([u32::MAX / 60, u32::MAX - 1, u32::MAX]);
         let mut ctx = RenderContext::for_test();
-        let mut timer = TimerMode::new(1);
-        timer.adjust_duration(-1, &mut ctx);
-        assert_eq!(timer.duration_secs, 60);
-        timer.sync_duration(120);
-        timer.adjust_duration(1, &mut ctx);
-        assert_eq!(timer.duration_secs, 99 * 60);
-        assert_eq!(ctx.config.timer_duration_mins, 99);
+        for mins in mins {
+            let mut timer = TimerMode::new(mins);
+            assert!(range.contains(&timer.duration_secs), "new({mins})");
+            for delta in [1, -1, 0, 98, -98, i32::MAX, i32::MIN] {
+                timer.adjust_duration(delta, &mut ctx);
+                assert!(range.contains(&timer.duration_secs), "{mins} {delta:+}");
+                assert_eq!(ctx.config.timer_duration_mins * 60, timer.duration_secs);
+                timer.sync_duration(mins);
+                assert!(range.contains(&timer.duration_secs), "sync({mins})");
+                assert_eq!(timer.remaining_secs, timer.duration_secs);
+            }
+        }
     }
 
+    /// Regression property for timer drift: however unevenly frames arrive, the
+    /// timer has counted exactly the whole seconds that have passed, and finishes
+    /// on the frame that reaches its duration.
     #[test]
-    fn tick_keeps_the_fraction_of_a_second_it_did_not_consume() {
-        let mut ctx = RenderContext::for_test();
-        let mut timer = TimerMode::new(1);
-        timer.toggle();
-        timer.last_tick = Instant::now() - Duration::from_millis(1900);
+    fn the_timer_never_drifts_whatever_the_frame_interval() {
+        // Frame intervals in ms: steady ones around the one-second boundary, then
+        // an irregular sequence from a small generator.
+        let mut seed = 0x5EED_u64;
+        let mut irregular = move || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            1 + (seed >> 33) % 2_500
+        };
+        let mut patterns: Vec<Box<dyn FnMut() -> u64>> = vec![Box::new(&mut irregular)];
+        for steady in [
+            1, 16, 100, 333, 999, 1_000, 1_001, 1_500, 1_999, 2_500, 7_300,
+        ] {
+            patterns.push(Box::new(move || steady));
+        }
 
-        timer.tick(&mut ctx);
+        for mut interval in patterns {
+            let mut ctx = RenderContext::for_test();
+            let mut timer = TimerMode::new(1);
+            timer.toggle();
+            let start = timer.last_tick;
+            let mut elapsed_ms = 0;
+            while elapsed_ms < 70_000 {
+                elapsed_ms += interval();
+                timer.tick_at(start + Duration::from_millis(elapsed_ms), &mut ctx);
 
-        assert_eq!(timer.remaining_secs, 59);
-        assert!(timer.last_tick.elapsed() >= Duration::from_millis(900));
+                let whole_secs = (elapsed_ms / 1_000) as u32;
+                assert_eq!(timer.remaining_secs, 60u32.saturating_sub(whole_secs));
+                assert_eq!(timer.completed, whole_secs >= 60, "at {elapsed_ms} ms");
+                assert_eq!(timer.running, whole_secs < 60);
+            }
+        }
     }
 }

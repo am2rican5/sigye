@@ -1,13 +1,9 @@
 //! Background animation state management.
 
-use ratatui::{
-    Frame,
-    text::{Line, Span},
-    widgets::Paragraph,
-};
+use ratatui::Frame;
 use sigye_core::{AnimationSpeed, BackgroundStyle, SystemMetrics};
 
-use crate::animations::{matrix, reactive, sakura, stateless, weather};
+use crate::animations::{Cell, fill, matrix, reactive, sakura, stateless, weather};
 
 /// Background animation state.
 #[derive(Debug)]
@@ -94,37 +90,39 @@ impl BackgroundState {
             return;
         }
 
-        // Reinitialize if dimensions changed or columns not initialized
-        let dimensions_changed = width != self.last_width || height != self.last_height;
-
-        if style == BackgroundStyle::MatrixRain
-            && (dimensions_changed || self.matrix_columns.is_empty())
-        {
-            self.matrix_columns = matrix::init_columns(width, height);
-        }
-        if style == BackgroundStyle::Snowfall
-            && (dimensions_changed || self.snow_columns.is_empty())
-        {
-            self.snow_columns = weather::init_snow_columns(width, height, self.init_seed);
-        }
-        // Weather animation initialization
-        if style == BackgroundStyle::Rainy && (dimensions_changed || self.rain_columns.is_empty()) {
-            self.rain_columns = weather::init_rain_columns(width, height, self.init_seed);
-        }
-        if style == BackgroundStyle::Stormy && (dimensions_changed || self.storm_state.is_none()) {
-            self.storm_state = Some(weather::init_storm(width, height, self.init_seed));
-        }
-        if style == BackgroundStyle::Windy && (dimensions_changed || self.wind_streaks.is_empty()) {
-            self.wind_streaks = weather::init_wind_streaks(width, height, self.init_seed);
-        }
-        if style == BackgroundStyle::CherryBlossom && (dimensions_changed || self.petals.is_empty())
-        {
-            self.petals = sakura::init_petals(width, height, self.init_seed);
+        // Animation state is sized to the terminal. On a resize drop all of it, not
+        // just the current style's: a style that was hidden during the resize must
+        // not come back with columns for the old size.
+        if width != self.last_width || height != self.last_height {
+            *self = Self {
+                last_width: width,
+                last_height: height,
+                last_update_ms: self.last_update_ms,
+                init_seed: self.init_seed,
+                ..Self::new()
+            };
         }
 
-        if dimensions_changed {
-            self.last_width = width;
-            self.last_height = height;
+        match style {
+            BackgroundStyle::MatrixRain if self.matrix_columns.is_empty() => {
+                self.matrix_columns = matrix::init_columns(width, height);
+            }
+            BackgroundStyle::Snowfall if self.snow_columns.is_empty() => {
+                self.snow_columns = weather::init_snow_columns(width, height, self.init_seed);
+            }
+            BackgroundStyle::Rainy if self.rain_columns.is_empty() => {
+                self.rain_columns = weather::init_rain_columns(width, height, self.init_seed);
+            }
+            BackgroundStyle::Stormy if self.storm_state.is_none() => {
+                self.storm_state = Some(weather::init_storm(width, height, self.init_seed));
+            }
+            BackgroundStyle::Windy if self.wind_streaks.is_empty() => {
+                self.wind_streaks = weather::init_wind_streaks(width, height, self.init_seed);
+            }
+            BackgroundStyle::CherryBlossom if self.petals.is_empty() => {
+                self.petals = sakura::init_petals(width, height, self.init_seed);
+            }
+            _ => {}
         }
 
         // Calculate delta time for stateful animations
@@ -154,16 +152,38 @@ impl BackgroundState {
             sakura::update_petals(&mut self.petals, delta_ms, width, height, speed);
         }
 
-        let lines: Vec<Line> = (0..height)
-            .map(|y| {
-                let spans: Vec<Span> = (0..width)
-                    .map(|x| self.render_char(x, y, width, height, style, elapsed_ms, speed))
-                    .collect();
-                Line::from(spans)
-            })
-            .collect();
-
-        frame.render_widget(Paragraph::new(lines), area);
+        match style {
+            // ponytail: plot each petal or streak rather than search them all for
+            // every cell. Plotted last to first, so the first in the list still wins
+            // a shared cell.
+            BackgroundStyle::CherryBlossom => {
+                fill(frame, |_, _| None);
+                let buf = frame.buffer_mut();
+                for (x, y, ch, color) in self.petals.iter().rev().filter_map(sakura::petal_cell) {
+                    if x >= 0 && x < i32::from(width) && y < i32::from(height) {
+                        buf[(area.x + x as u16, area.y + y as u16)]
+                            .set_char(ch)
+                            .set_fg(color);
+                    }
+                }
+            }
+            BackgroundStyle::Windy => {
+                fill(frame, |_, _| None);
+                let buf = frame.buffer_mut();
+                for streak in self.wind_streaks.iter().rev().filter(|s| s.y < height) {
+                    for x in 0..width {
+                        if let Some((ch, color)) = weather::wind_cell(streak, x, elapsed_ms) {
+                            buf[(area.x + x, area.y + streak.y)]
+                                .set_char(ch)
+                                .set_fg(color);
+                        }
+                    }
+                }
+            }
+            _ => fill(frame, |x, y| {
+                self.render_char(x, y, width, height, style, elapsed_ms, speed)
+            }),
+        }
     }
 
     /// Render a single background character at the given position.
@@ -177,9 +197,8 @@ impl BackgroundState {
         style: BackgroundStyle,
         elapsed_ms: u64,
         speed: AnimationSpeed,
-    ) -> Span<'static> {
+    ) -> Cell {
         match style {
-            BackgroundStyle::None => Span::raw(" "),
             BackgroundStyle::Starfield => stateless::render_starfield_char(x, y, elapsed_ms, speed),
             BackgroundStyle::MatrixRain => matrix::render_char(&self.matrix_columns, x, y),
             BackgroundStyle::GradientWave => {
@@ -200,14 +219,8 @@ impl BackgroundState {
             }
             BackgroundStyle::Rainy => weather::render_rain_char(&self.rain_columns, x, y),
             BackgroundStyle::Stormy => {
-                if let Some(ref storm) = self.storm_state {
-                    weather::render_storm_char(storm, x, y)
-                } else {
-                    Span::raw(" ")
-                }
-            }
-            BackgroundStyle::Windy => {
-                weather::render_wind_char(&self.wind_streaks, x, y, elapsed_ms)
+                let storm = self.storm_state.as_ref()?;
+                weather::render_storm_char(storm, x, y)
             }
             BackgroundStyle::Cloudy => {
                 weather::render_cloudy_char(x, y, width, height, elapsed_ms, speed)
@@ -225,12 +238,14 @@ impl BackgroundState {
             BackgroundStyle::TwilightDusk => {
                 stateless::render_twilight_dusk_char(x, y, width, height, elapsed_ms, speed)
             }
-            BackgroundStyle::CherryBlossom => sakura::render_petal_char(&self.petals, x, y),
-            // Reactive backgrounds are handled separately in render_reactive()
-            BackgroundStyle::SystemPulse
+            // Drawn by `render` itself: nothing, plotted, or reactive.
+            BackgroundStyle::None
+            | BackgroundStyle::Windy
+            | BackgroundStyle::CherryBlossom
+            | BackgroundStyle::SystemPulse
             | BackgroundStyle::ResourceWave
             | BackgroundStyle::DataFlow
-            | BackgroundStyle::HeatMap => Span::raw(" "),
+            | BackgroundStyle::HeatMap => None,
         }
     }
 
@@ -263,28 +278,180 @@ impl BackgroundState {
 
 #[cfg(test)]
 mod tests {
-    use ratatui::{Terminal, backend::TestBackend};
+    use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, text::Span};
 
     use super::*;
 
+    const STYLES: [BackgroundStyle; 21] = [
+        BackgroundStyle::None,
+        BackgroundStyle::Starfield,
+        BackgroundStyle::MatrixRain,
+        BackgroundStyle::GradientWave,
+        BackgroundStyle::Snowfall,
+        BackgroundStyle::Frost,
+        BackgroundStyle::Aurora,
+        BackgroundStyle::Sunny,
+        BackgroundStyle::Rainy,
+        BackgroundStyle::Stormy,
+        BackgroundStyle::Windy,
+        BackgroundStyle::Cloudy,
+        BackgroundStyle::Foggy,
+        BackgroundStyle::Weather,
+        BackgroundStyle::TwilightDawn,
+        BackgroundStyle::TwilightDusk,
+        BackgroundStyle::CherryBlossom,
+        BackgroundStyle::SystemPulse,
+        BackgroundStyle::ResourceWave,
+        BackgroundStyle::DataFlow,
+        BackgroundStyle::HeatMap,
+    ];
+
+    fn seeded(seed: u64) -> BackgroundState {
+        BackgroundState {
+            init_seed: seed,
+            ..BackgroundState::new()
+        }
+    }
+
+    fn metrics(value: f32) -> SystemMetrics {
+        SystemMetrics {
+            cpu_usage: value,
+            memory_usage: value,
+            network_rx_rate: value,
+            network_tx_rate: value,
+        }
+    }
+
+    /// Draw one frame of `style` on a `width` x `height` terminal and return it.
+    fn draw(
+        state: &mut BackgroundState,
+        style: BackgroundStyle,
+        (width, height): (u16, u16),
+        elapsed_ms: u64,
+        load: f32,
+    ) -> Buffer {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| {
+                state.render(
+                    frame,
+                    style,
+                    elapsed_ms,
+                    AnimationSpeed::Medium,
+                    Some(&metrics(load)),
+                );
+            })
+            .unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    /// Regression property for the empty-terminal panic, widened from the stateful
+    /// styles at three sizes to every style at every size up to 12 x 12 (plus a few
+    /// extreme shapes), at several times and system loads, in every order.
     #[test]
-    fn stateful_backgrounds_survive_an_empty_terminal() {
-        let stateful = [
+    fn every_background_renders_at_every_terminal_size() {
+        let sizes = (0..=12).flat_map(|w| (0..=12).map(move |h| (w, h))).chain([
+            (80, 24),
+            (200, 60),
+            (1, 200),
+            (300, 1),
+        ]);
+        let mut state = seeded(42);
+        for size in sizes {
+            for style in STYLES {
+                for (elapsed_ms, load) in [(0, 0.0), (1_000, 0.5), (86_400_000, 1.0)] {
+                    draw(&mut state, style, size, elapsed_ms, load);
+                }
+            }
+        }
+        for load in [-1.0, 2.0, f32::INFINITY, f32::NAN] {
+            for style in STYLES {
+                draw(&mut state, style, (40, 12), 5_000, load);
+            }
+        }
+    }
+
+    /// Regression property for the full-width matrix katakana, checked on what is
+    /// actually drawn rather than on the glyph tables: every cell of every
+    /// background holds a glyph exactly one cell wide.
+    #[test]
+    fn every_drawn_background_cell_is_one_cell_wide() {
+        for style in STYLES {
+            let mut state = seeded(7);
+            for elapsed_ms in (0..20_000).step_by(700) {
+                let buffer = draw(&mut state, style, (97, 31), elapsed_ms, 0.8);
+                for cell in &buffer.content {
+                    let width = Span::raw(cell.symbol()).width();
+                    assert_eq!(width, 1, "{style:?} drew {:?}", cell.symbol());
+                }
+            }
+        }
+    }
+
+    /// Regression property for the vanishing snowfall: the falling animations move
+    /// by the time since the previous frame, so where a column ends up does not
+    /// depend on how many frames were drawn on the way there.
+    #[test]
+    fn falling_animations_advance_by_frame_time_not_total_time() {
+        let size = (20, 2000);
+        for style in [
+            BackgroundStyle::MatrixRain,
+            BackgroundStyle::Snowfall,
+            BackgroundStyle::Rainy,
+        ] {
+            let positions = |state: &BackgroundState| -> Vec<f32> {
+                match style {
+                    BackgroundStyle::MatrixRain => {
+                        state.matrix_columns.iter().map(|c| c.y).collect()
+                    }
+                    BackgroundStyle::Snowfall => state.snow_columns.iter().map(|c| c.y).collect(),
+                    _ => state.rain_columns.iter().map(|c| c.y).collect(),
+                }
+            };
+            let mut many = seeded(3);
+            let mut one = seeded(3);
+            draw(&mut many, style, size, 0, 0.0);
+            draw(&mut one, style, size, 0, 0.0);
+            for elapsed_ms in (100..=3_000).step_by(100) {
+                draw(&mut many, style, size, elapsed_ms, 0.0);
+            }
+            draw(&mut one, style, size, 3_000, 0.0);
+
+            for (a, b) in positions(&many).iter().zip(positions(&one)) {
+                assert!(
+                    (a - b).abs() < 0.5,
+                    "{style:?}: {a} after 30 frames, {b} after 1"
+                );
+            }
+        }
+    }
+
+    /// Invariant: animation state always fits the terminal it is drawn on, even
+    /// when the terminal was resized while another background was showing.
+    #[test]
+    fn stateful_backgrounds_fill_a_terminal_resized_while_they_were_hidden() {
+        for style in [
             BackgroundStyle::MatrixRain,
             BackgroundStyle::Snowfall,
             BackgroundStyle::Rainy,
             BackgroundStyle::Stormy,
-            BackgroundStyle::Windy,
-            BackgroundStyle::CherryBlossom,
-        ];
-        for (width, height) in [(0, 0), (10, 0), (0, 10)] {
-            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-            let mut state = BackgroundState::new();
-            for style in stateful {
-                terminal
-                    .draw(|frame| state.render(frame, style, 1000, AnimationSpeed::Medium, None))
-                    .unwrap();
+        ] {
+            let mut state = seeded(11);
+            draw(&mut state, style, (20, 10), 0, 0.0);
+            draw(&mut state, BackgroundStyle::Starfield, (60, 10), 100, 0.0);
+
+            let mut drawn = [false; 60];
+            for elapsed_ms in (200..120_000).step_by(100) {
+                let buffer = draw(&mut state, style, (60, 10), elapsed_ms, 0.0);
+                for (i, cell) in buffer.content.iter().enumerate() {
+                    drawn[i % 60] |= cell.symbol() != " ";
+                }
             }
+            let empty: Vec<usize> = (0..60).filter(|&x| !drawn[x]).collect();
+            assert!(
+                empty.is_empty(),
+                "{style:?} never drew in columns {empty:?}"
+            );
         }
     }
 }

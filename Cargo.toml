@@ -15,6 +15,7 @@ readme = "README.md"
 [workspace.dependencies]
 ratatui = { version = "0.30", default-features = false, features = [
   "crossterm",
+  "layout-cache",
 ] }
 crossterm = "0.29"
 chrono = "0.4"

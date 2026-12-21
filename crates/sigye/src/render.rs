@@ -238,25 +238,24 @@ pub fn render_ascii_text(
 /// Render a single line of text centered in the given area, directly to buffer.
 /// Skips spaces to preserve background transparency.
 pub fn render_centered_text(frame: &mut Frame, area: Rect, text: &str, color: Color) {
-    // Use char count (not byte len) so multi-byte characters like `─` (U+2500)
-    // center correctly. Each rendered char is assumed to occupy one terminal cell.
-    let text_width = text.chars().count() as u16;
-    let start_x = area.x + (area.width.saturating_sub(text_width)) / 2;
-    let y = area.y;
-
+    // Measured and placed by display width, not character count: a label may be
+    // user text with wide characters (two cells each), and a glyph written into
+    // the second cell of the one before it never reaches the terminal.
+    let text_width = Line::raw(text).width() as u16;
+    let mut x = area.x + (area.width.saturating_sub(text_width)) / 2;
     let buf = frame.buffer_mut();
-    for (char_idx, ch) in text.chars().enumerate() {
-        if ch == ' ' {
-            continue;
+    if !(buf.area.top()..buf.area.bottom()).contains(&area.y) {
+        return;
+    }
+
+    let style = Style::new().fg(color);
+    for word in text.split(' ') {
+        let remaining = area.right().saturating_sub(x);
+        if remaining == 0 {
+            break;
         }
-        let x_pos = start_x + char_idx as u16;
-        if x_pos >= area.x + area.width {
-            continue;
-        }
-        if let Some(cell) = buf.cell_mut(Position::new(x_pos, y)) {
-            cell.set_char(ch);
-            cell.set_fg(color);
-        }
+        buf.set_stringn(x, area.y, word, usize::from(remaining), style);
+        x = x.saturating_add(Span::raw(word).width() as u16 + 1);
     }
 }
 
@@ -324,6 +323,78 @@ mod tests {
                 KeyCode::Char('q'),
             ]
         );
+    }
+
+    /// Regression property for art centred by byte length instead of width: in
+    /// every bundled font, each glyph cell lands exactly where a box of the text's
+    /// width, centred in the area, puts it.
+    #[test]
+    fn ascii_text_is_centred_cell_for_cell_in_every_font() {
+        let ctx = RenderContext::for_test();
+        let params = AsciiTextParams::from_ctx(&ctx, Color::White);
+        for name in ctx.font_registry.list_fonts() {
+            let font = ctx.font_registry.get_or_default(name);
+            let rows = font.render_text("12:34 PM");
+            let width = rows[0].chars().count() as u16;
+            for margin in [0, 1, 7, 40] {
+                let backend = TestBackend::new(width + margin, font.height as u16);
+                let mut terminal = Terminal::new(backend).unwrap();
+                terminal
+                    .draw(|frame| {
+                        let drawn =
+                            render_ascii_text(frame, frame.area(), font, "12:34 PM", &params);
+                        assert_eq!(drawn, (usize::from(width), font.height));
+                    })
+                    .unwrap();
+
+                let buffer = terminal.backend().buffer();
+                for (y, row) in rows.iter().enumerate() {
+                    for (x, ch) in row.chars().enumerate() {
+                        let cell = &buffer[(margin / 2 + x as u16, y as u16)];
+                        assert_eq!(cell.symbol(), ch.to_string(), "{name} at ({x}, {y})");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Invariant: every character of a label reaches the terminal. Labels can be
+    /// user text (world clock names, countdown events), so this includes wide
+    /// characters, which take two cells: a glyph put in the second cell of the one
+    /// before it is never sent to the terminal.
+    #[test]
+    fn centered_text_shows_every_character_whatever_its_width() {
+        for text in [
+            "days until Launch",
+            "\u{c11c}\u{c6b8}",
+            "days until \u{c0dd}\u{c77c}",
+            "\u{6771}\u{4eac} Tokyo",
+            "a",
+        ] {
+            for width in [40, 41] {
+                let mut terminal = Terminal::new(TestBackend::new(width, 1)).unwrap();
+                terminal
+                    .draw(|frame| render_centered_text(frame, frame.area(), text, Color::White))
+                    .unwrap();
+
+                let buffer = terminal.backend().buffer();
+                let blank = ratatui::buffer::Buffer::empty(buffer.area);
+                let sent: String = blank
+                    .diff(buffer)
+                    .iter()
+                    .map(|(_, _, cell)| cell.symbol())
+                    .collect();
+                assert_eq!(sent, text.replace(' ', ""), "{text:?} in {width} columns");
+
+                let used = Line::raw(text).width() as u16;
+                let first = buffer
+                    .content
+                    .iter()
+                    .position(|cell| cell.symbol() != " ")
+                    .unwrap();
+                assert_eq!(first as u16, (width - used) / 2, "{text:?} is centred");
+            }
+        }
     }
 
     #[test]

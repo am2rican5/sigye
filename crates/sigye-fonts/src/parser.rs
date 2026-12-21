@@ -47,10 +47,8 @@ pub fn parse_flf(name: &str, content: &str) -> Result<Font, ParseError> {
     let header_line = lines.next().ok_or(ParseError::UnexpectedEndOfFile)?;
     let header = parse_header(header_line)?;
 
-    // Skip comment lines
-    for _ in 0..header.comment_lines {
-        lines.next();
-    }
+    // Skip comment lines. `take` stops at the end of the file, whatever the header claims.
+    lines.by_ref().take(header.comment_lines).for_each(drop);
 
     // Parse characters
     let mut chars: HashMap<char, Vec<String>> = HashMap::new();
@@ -82,12 +80,13 @@ fn parse_header(line: &str) -> Result<FlfHeader, ParseError> {
         ));
     };
 
-    let hardblank = line
-        .chars()
-        .nth(signature_len)
+    // The hardblank may be any character, so step over it rather than over one byte.
+    let mut rest = line[signature_len..].chars();
+    let hardblank = rest
+        .next()
         .ok_or_else(|| ParseError::InvalidHeader("Missing hardblank character".to_string()))?;
 
-    let parts: Vec<&str> = line[signature_len + 1..].split_whitespace().collect();
+    let parts: Vec<&str> = rest.as_str().split_whitespace().collect();
     if parts.len() < 5 {
         return Err(ParseError::InvalidHeader(
             "Not enough header fields".to_string(),
@@ -126,7 +125,8 @@ fn parse_character<'a>(
     height: usize,
     hardblank: char,
 ) -> Result<Vec<String>, ParseError> {
-    let mut char_lines = Vec::with_capacity(height);
+    // Not `with_capacity(height)`: the height is whatever the file's header claims.
+    let mut char_lines = Vec::new();
 
     for _ in 0..height {
         let line = lines.next().ok_or(ParseError::UnexpectedEndOfFile)?;
@@ -168,6 +168,69 @@ mod tests {
 
         let mut lines = [" $1@  ", " $1@@ "].into_iter();
         assert_eq!(parse_character(&mut lines, 2, '$').unwrap(), ["  1", "  1"]);
+    }
+
+    /// Regression property for the hard-coded `@` endmark: whichever character ends
+    /// a glyph's rows is the endmark, for every printable ASCII endmark, doubled on
+    /// the last row or not, with or without trailing whitespace.
+    #[test]
+    fn any_endmark_round_trips_the_glyph_rows() {
+        let glyph = ["", " ", "#", "/\\_", "@ #", "$a$"];
+        for endmark in (b'!'..=b'~').map(char::from) {
+            let rows: Vec<&str> = glyph
+                .iter()
+                .copied()
+                .filter(|r| !r.ends_with(endmark))
+                .collect();
+            for (last_marks, padding) in [(1, ""), (2, ""), (2, "  "), (1, "\t")] {
+                let encoded: Vec<String> = rows
+                    .iter()
+                    .enumerate()
+                    .map(|(i, row)| {
+                        let marks = if i + 1 == rows.len() { last_marks } else { 1 };
+                        format!("{row}{}{padding}", endmark.to_string().repeat(marks))
+                    })
+                    .collect();
+                let mut lines = encoded.iter().map(String::as_str);
+                let parsed = parse_character(&mut lines, rows.len(), '$').unwrap();
+                let expected: Vec<String> = rows.iter().map(|r| r.replace('$', " ")).collect();
+                assert_eq!(parsed, expected, "endmark {endmark:?}");
+            }
+        }
+    }
+
+    /// A font file is user input (`~/.config/sigye/fonts`), so the parser must
+    /// return for anything: every truncation of a real font, and headers with a
+    /// multi-byte hardblank or absurd sizes, give `Ok` or `Err`, never a panic,
+    /// a hang or an allocation the size of the claimed height.
+    #[test]
+    fn parse_flf_is_total_on_malformed_input() {
+        let (_, standard) = crate::BUNDLED_FONTS
+            .iter()
+            .find(|(name, _)| *name == "Standard")
+            .unwrap();
+        for (end, _) in standard.char_indices().step_by(7) {
+            let _ = parse_flf("truncated", &standard[..end]);
+        }
+
+        let body = "@\n@@\n".repeat(95);
+        for header in [
+            "flf2a\u{20ac} 2 1 5 0 0",
+            "flf2a\u{1f600} 2 1 5 0 0",
+            "flf2a$ 18446744073709551615 1 5 0 0",
+            "flf2a$ 1000000000000 1 5 0 0",
+            "flf2a$ 2 1 5 0 18446744073709551615",
+            "flf2a$ 0 0 0 0 0",
+            "flf2a$ -1 1 5 0 0",
+            "flf2a",
+            "tlf2a",
+            "",
+        ] {
+            let _ = parse_flf("header", &format!("{header}\n{body}"));
+        }
+
+        let font = parse_flf("euro", &format!("flf2a\u{20ac} 2 1 5 0 0\n{body}")).unwrap();
+        assert_eq!(font.height, 2);
     }
 
     #[test]

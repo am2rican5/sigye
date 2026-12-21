@@ -1116,17 +1116,229 @@ mod tests {
         assert_ne!(adjusted, dark);
     }
 
+    /// Regression property for the GradientFire `u8` overflow: no theme may overflow
+    /// at any column of any text width. Exhaustive up to 512 columns, plus the
+    /// widest text a `u16` terminal can hold.
     #[test]
-    fn color_at_position_never_overflows_on_very_wide_text() {
-        for theme in ALL_THEMES {
-            for x in 0..2000 {
-                theme.color_at_position(x, 0, 2000, 1);
+    fn color_at_position_is_total_for_every_theme_width_and_column() {
+        for &theme in ALL_THEMES {
+            for width in (0..=512).chain([1000, 2000, usize::from(u16::MAX)]) {
+                for x in 0..width.max(1) {
+                    theme.color_at_position(x, 0, width, 1);
+                    theme.color_at_position(0, x, 1, width);
+                }
             }
         }
         assert_eq!(
             ColorTheme::GradientFire.color_at_position(1999, 0, 2000, 1),
             Color::Rgb(255, 255, 0)
         );
+    }
+
+    /// Fails to compile when a variant is added to `$ty` without being listed, and
+    /// fails at run time unless `$table` holds exactly the listed variants, once each.
+    macro_rules! assert_table_is_every_variant {
+        ($table:expr, $ty:ident { $($variant:ident),* $(,)? }) => {{
+            let _exhaustive = |value: $ty| match value { $($ty::$variant)|* => () };
+            let listed = [$($ty::$variant),*];
+            assert_eq!($table.len(), listed.len());
+            for variant in listed {
+                let count = $table.iter().filter(|entry| **entry == variant).count();
+                assert_eq!(count, 1, "{variant:?}");
+            }
+        }};
+    }
+
+    #[test]
+    fn cycle_tables_hold_every_variant_exactly_once() {
+        assert_table_is_every_variant!(
+            ALL_DISPLAY_MODES,
+            DisplayMode {
+                Clock,
+                Pomodoro,
+                Timer,
+                Stopwatch,
+                WorldClock,
+                Countdown
+            }
+        );
+        assert_table_is_every_variant!(
+            ALL_CLOCK_DISPLAY_FORMATS,
+            ClockDisplayFormat {
+                HumanReadable,
+                UnixTimestamp,
+                Iso8601,
+                HexTime
+            }
+        );
+        assert_table_is_every_variant!(
+            ALL_ANIMATION_STYLES,
+            AnimationStyle {
+                None,
+                Shifting,
+                Pulsing,
+                Wave,
+                Reactive
+            }
+        );
+        assert_table_is_every_variant!(ALL_ANIMATION_SPEEDS, AnimationSpeed { Slow, Medium, Fast });
+        assert_table_is_every_variant!(
+            ALL_BACKGROUND_STYLES,
+            BackgroundStyle {
+                None,
+                Starfield,
+                MatrixRain,
+                GradientWave,
+                Snowfall,
+                Frost,
+                Aurora,
+                Sunny,
+                Rainy,
+                Stormy,
+                Windy,
+                Cloudy,
+                Foggy,
+                Weather,
+                TwilightDawn,
+                TwilightDusk,
+                CherryBlossom,
+                SystemPulse,
+                ResourceWave,
+                DataFlow,
+                HeatMap,
+            }
+        );
+        assert_table_is_every_variant!(
+            ALL_THEMES,
+            ColorTheme {
+                Cyan,
+                Green,
+                White,
+                Magenta,
+                Yellow,
+                Red,
+                Blue,
+                Rainbow,
+                RainbowVertical,
+                GradientWarm,
+                GradientCool,
+                GradientOcean,
+                GradientNeon,
+                GradientFire,
+                GradientFrost,
+                GradientAurora,
+                GradientWinter,
+                GradientSakura,
+            }
+        );
+    }
+
+    /// `next` walks each table as one cycle and `prev` undoes it, so cycling a
+    /// setting reaches every value and never gets stuck.
+    #[test]
+    fn next_is_a_single_cycle_and_prev_is_its_inverse() {
+        fn check<T: PartialEq + Copy + std::fmt::Debug>(
+            all: &[T],
+            next: impl Fn(T) -> T,
+            prev: impl Fn(T) -> T,
+        ) {
+            let mut seen = vec![all[0]];
+            let mut current = next(all[0]);
+            while current != all[0] {
+                assert!(!seen.contains(&current), "{current:?} repeats");
+                seen.push(current);
+                current = next(current);
+            }
+            assert_eq!(seen.len(), all.len());
+            for &value in all {
+                assert_eq!(prev(next(value)), value);
+                assert_eq!(next(prev(value)), value);
+            }
+        }
+        check(ALL_THEMES, |v| v.next(), |v| v.prev());
+        check(ALL_BACKGROUND_STYLES, |v| v.next(), |v| v.prev());
+        check(ALL_ANIMATION_STYLES, |v| v.next(), |v| v.prev());
+        check(ALL_ANIMATION_SPEEDS, |v| v.next(), |v| v.prev());
+        check(
+            ALL_DISPLAY_MODES,
+            |v| v.next(),
+            |v| cycle_prev(ALL_DISPLAY_MODES, v),
+        );
+        check(
+            ALL_CLOCK_DISPLAY_FORMATS,
+            |v| v.next(),
+            |v| cycle_prev(ALL_CLOCK_DISPLAY_FORMATS, v),
+        );
+        check(
+            &[TimeFormat::TwentyFourHour, TimeFormat::TwelveHour],
+            |v| v.toggle(),
+            |v| v.toggle(),
+        );
+    }
+
+    /// Every animation is a total function of its inputs: no style, speed, colour,
+    /// time, column or width (including zero) can panic.
+    #[test]
+    fn apply_animation_is_total() {
+        let colors = [
+            Color::Reset,
+            Color::Black,
+            Color::White,
+            Color::Indexed(7),
+            Color::Rgb(0, 0, 0),
+            Color::Rgb(255, 255, 255),
+            Color::Rgb(1, 128, 254),
+        ];
+        let times = [0, 1, 499, 500, 999, 1_000, 86_400_000, u64::MAX];
+        let flashes = [-1.0, 0.0, 0.5, 1.0, 1e9, f32::INFINITY, f32::NAN];
+        for &style in ALL_ANIMATION_STYLES {
+            for &speed in ALL_ANIMATION_SPEEDS {
+                for color in colors {
+                    for elapsed_ms in times {
+                        for (x, width) in [(0, 0), (0, 1), (79, 80), (80, 80), (5000, 80)] {
+                            for flash in flashes {
+                                apply_animation(color, style, speed, elapsed_ms, x, width, flash);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Regression property for the unreadable secondary text (#35), over the whole
+    /// colour cube rather than the eighteen themes: the result always meets the
+    /// requested contrast, only ever lightens, and leaves a passing colour alone.
+    fn assert_min_contrast_holds(step: usize) {
+        for r in (0..=255u8).step_by(step) {
+            for g in (0..=255u8).step_by(step) {
+                for b in (0..=255u8).step_by(step) {
+                    let color = Color::Rgb(r, g, b);
+                    for min_ratio in [3.0, 4.5] {
+                        let adjusted = ensure_min_contrast_on_black(color, min_ratio);
+                        assert!(contrast_ratio_on_black(adjusted) >= min_ratio, "{color:?}");
+                        let (ar, ag, ab) = color_to_rgb(adjusted);
+                        assert!(ar >= r && ag >= g && ab >= b, "{color:?} darkened");
+                        if contrast_ratio_on_black(color) >= min_ratio {
+                            assert_eq!(adjusted, color);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ensure_min_contrast_holds_across_the_colour_cube() {
+        assert_min_contrast_holds(5);
+    }
+
+    /// The same property for all 16,777,216 colours: a proof by exhaustion.
+    /// Run with `cargo test --release -- --ignored`.
+    #[test]
+    #[ignore = "exhaustive over 2^24 colours; slow"]
+    fn ensure_min_contrast_holds_for_every_colour() {
+        assert_min_contrast_holds(1);
     }
 
     #[test]

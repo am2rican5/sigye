@@ -1,9 +1,6 @@
 //! Cherry blossom (sakura) petal animation.
 
-use ratatui::{
-    style::{Color, Style},
-    text::Span,
-};
+use ratatui::style::Color;
 use sigye_core::AnimationSpeed;
 
 use crate::chars::PETAL_CHARS;
@@ -119,19 +116,13 @@ pub fn update_petals(
     }
 }
 
-/// Render a character at the given position, returning a petal if one exists there.
-pub fn render_petal_char(petals: &[Petal], x: u16, y: u16) -> Span<'static> {
-    // Check if any petal occupies this position
-    for petal in petals {
-        let px = petal.x.round() as i32;
-        let py = petal.y.round() as i32;
-
-        if px == x as i32 && py == y as i32 && py >= 0 {
-            let ch = PETAL_CHARS[petal.char_idx % PETAL_CHARS.len()];
-            let color = SAKURA_COLORS[petal.color_idx % SAKURA_COLORS.len()];
-            return Span::styled(ch.to_string(), Style::new().fg(color));
-        }
-    }
-
-    Span::raw(" ")
+/// The cell `petal` occupies and what to draw there, if it has entered the screen
+/// from the top. The cell may lie beyond the right or bottom edge.
+pub fn petal_cell(petal: &Petal) -> Option<(i32, i32, char, Color)> {
+    let (x, y) = (petal.x.round() as i32, petal.y.round() as i32);
+    (y >= 0).then(|| {
+        let ch = PETAL_CHARS[petal.char_idx % PETAL_CHARS.len()];
+        let color = SAKURA_COLORS[petal.color_idx % SAKURA_COLORS.len()];
+        (x, y, ch, color)
+    })
 }

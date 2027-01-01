@@ -13,9 +13,7 @@ homepage = "https://github.com/am2rican5/sigye"
 readme = "README.md"
 
 [workspace.dependencies]
-ratatui = { version = "0.30", default-features = false, features = [
-  "crossterm",
-] }
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 crossterm = "0.29"
 chrono = "0.4"
 color-eyre = "0.6"

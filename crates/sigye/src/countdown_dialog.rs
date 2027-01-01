@@ -41,6 +41,7 @@ enum FormField {
 }
 
 /// Buffered edit form state.
+#[derive(Debug)]
 struct EditForm {
     field: FormField,
     name: String,
@@ -142,7 +143,7 @@ fn countdown_edit_buttons(area: Rect) -> Vec<FooterButton> {
 }
 
 /// Countdown event management dialog state.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct CountdownDialog {
     pub visible: bool,
     view: View,

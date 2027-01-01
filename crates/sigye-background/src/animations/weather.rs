@@ -1,10 +1,9 @@
 //! Weather animation effects (stateful and stateless).
 
-use ratatui::{
-    style::{Color, Style},
-    text::Span,
-};
+use ratatui::style::Color;
 use sigye_core::AnimationSpeed;
+
+use super::Cell;
 
 use crate::chars::{
     CLOUD_CHARS, FOG_CHARS, RAIN_CHARS, SNOW_CHARS, STORM_RAIN_CHARS, SUN_CHARS, WIND_CHARS,
@@ -57,12 +56,12 @@ pub fn update_rain(columns: &mut [RainColumn], delta_ms: u64, height: u16, speed
 }
 
 /// Render a rain character.
-pub fn render_rain_char(columns: &[RainColumn], x: u16, y: u16) -> Span<'static> {
+pub fn render_rain_char(columns: &[RainColumn], x: u16, y: u16) -> Cell {
     let x_idx = x as usize;
     let y_f = y as f32;
 
     if x_idx >= columns.len() {
-        return Span::raw(" ");
+        return None;
     }
 
     let col = &columns[x_idx];
@@ -79,9 +78,9 @@ pub fn render_rain_char(columns: &[RainColumn], x: u16, y: u16) -> Span<'static>
             _ => Color::Rgb(60, 80, 120),   // Heavy rain
         };
 
-        Span::styled(ch.to_string(), Style::new().fg(color))
+        Some((ch, color))
     } else {
-        Span::raw(" ")
+        None
     }
 }
 
@@ -136,12 +135,12 @@ pub fn update_snow(columns: &mut [SnowColumn], delta_ms: u64, height: u16, speed
 }
 
 /// Render a snowfall character.
-pub fn render_snow_char(columns: &[SnowColumn], x: u16, y: u16, elapsed_ms: u64) -> Span<'static> {
+pub fn render_snow_char(columns: &[SnowColumn], x: u16, y: u16, elapsed_ms: u64) -> Cell {
     let x_idx = x as usize;
     let y_f = y as f32;
 
     if x_idx >= columns.len() {
-        return Span::raw(" ");
+        return None;
     }
 
     let col = &columns[x_idx];
@@ -172,9 +171,9 @@ pub fn render_snow_char(columns: &[SnowColumn], x: u16, y: u16, elapsed_ms: u64)
             _ => Color::Rgb(30, 144, 255), // Large - dodger blue
         };
 
-        Span::styled(ch.to_string(), Style::new().fg(color))
+        Some((ch, color))
     } else {
-        Span::raw(" ")
+        None
     }
 }
 
@@ -247,12 +246,12 @@ pub fn update_storm(
 }
 
 /// Render a storm character.
-pub fn render_storm_char(state: &StormState, x: u16, y: u16) -> Span<'static> {
+pub fn render_storm_char(state: &StormState, x: u16, y: u16) -> Cell {
     let x_idx = x as usize;
     let y_f = y as f32;
 
     if x_idx >= state.rain_columns.len() {
-        return Span::raw(" ");
+        return None;
     }
 
     let col = &state.rain_columns[x_idx];
@@ -295,25 +294,21 @@ pub fn render_storm_char(state: &StormState, x: u16, y: u16) -> Span<'static> {
             )
         };
 
-        Span::styled(ch.to_string(), Style::new().fg(color))
+        Some((ch, color))
     } else if state.flash_intensity > 0.3 {
         // Lightning ambient glow - sparse flicker effect
         let seed = (x as usize).wrapping_mul(17).wrapping_add(y as usize * 31);
         if seed % 8 < 3 {
             let brightness = (state.flash_intensity * 80.0) as u8;
-            Span::styled(
-                "·".to_string(),
-                Style::new().fg(Color::Rgb(
-                    brightness + 40,
-                    brightness + 50,
-                    brightness + 80,
-                )),
-            )
+            Some((
+                '·',
+                Color::Rgb(brightness + 40, brightness + 50, brightness + 80),
+            ))
         } else {
-            Span::raw(" ")
+            None
         }
     } else {
-        Span::raw(" ")
+        None
     }
 }
 
@@ -374,40 +369,29 @@ pub fn update_wind(
     }
 }
 
-/// Render wind at position.
-pub fn render_wind_char(streaks: &[WindStreak], x: u16, y: u16, elapsed_ms: u64) -> Span<'static> {
+/// What `streak` draws at column `x` of its row, if it reaches that far.
+pub fn wind_cell(streak: &WindStreak, x: u16, elapsed_ms: u64) -> Cell {
     let x_f = x as f32;
-
-    for streak in streaks {
-        if streak.y != y {
-            continue;
-        }
-
-        let head_x = streak.x;
-        let tail_x = head_x - streak.length as f32;
-
-        if x_f >= tail_x && x_f <= head_x {
-            let distance_from_head = head_x - x_f;
-            let intensity = 1.0 - (distance_from_head / streak.length as f32);
-
-            let char_idx = (streak.char_seed.wrapping_add(x as usize)) % WIND_CHARS.len();
-            let ch = WIND_CHARS[char_idx];
-
-            // Grayish wind colors
-            let base = 80 + (intensity * 60.0) as u8;
-
-            // Add shimmer
-            let shimmer = ((elapsed_ms as f32 / 200.0 + x_f * 0.5).sin() * 20.0) as i16;
-            let r = (base as i16 + shimmer).clamp(40, 180) as u8;
-
-            return Span::styled(
-                ch.to_string(),
-                Style::new().fg(Color::Rgb(r, base + 10, base + 20)),
-            );
-        }
+    let head_x = streak.x;
+    let tail_x = head_x - streak.length as f32;
+    if x_f < tail_x || x_f > head_x {
+        return None;
     }
 
-    Span::raw(" ")
+    let distance_from_head = head_x - x_f;
+    let intensity = 1.0 - (distance_from_head / streak.length as f32);
+
+    let char_idx = (streak.char_seed.wrapping_add(x as usize)) % WIND_CHARS.len();
+    let ch = WIND_CHARS[char_idx];
+
+    // Grayish wind colors
+    let base = 80 + (intensity * 60.0) as u8;
+
+    // Add shimmer
+    let shimmer = ((elapsed_ms as f32 / 200.0 + x_f * 0.5).sin() * 20.0) as i16;
+    let r = (base as i16 + shimmer).clamp(40, 180) as u8;
+
+    Some((ch, Color::Rgb(r, base + 10, base + 20)))
 }
 
 // ========== SUNNY (Stateless) ==========
@@ -420,7 +404,7 @@ pub fn render_sunny_char(
     height: u16,
     elapsed_ms: u64,
     speed: AnimationSpeed,
-) -> Span<'static> {
+) -> Cell {
     let x_f = x as f32;
     let y_f = y as f32;
     let w_f = width.max(1) as f32;
@@ -440,10 +424,7 @@ pub fn render_sunny_char(
     if distance < sun_radius {
         let core_intensity = 1.0 - (distance / sun_radius);
         let brightness = (200.0 + core_intensity * 55.0) as u8;
-        return Span::styled(
-            "●".to_string(),
-            Style::new().fg(Color::Rgb(255, brightness, 100)),
-        );
+        return Some(('●', Color::Rgb(255, brightness, 100)));
     }
 
     // Rays emanating from sun
@@ -473,7 +454,7 @@ pub fn render_sunny_char(
             let g = (180.0 + combined_intensity * 50.0) as u8;
             let b = (50.0 + combined_intensity * 30.0) as u8;
 
-            return Span::styled(ch.to_string(), Style::new().fg(Color::Rgb(r, g, b)));
+            return Some((ch, Color::Rgb(r, g, b)));
         }
     }
 
@@ -481,10 +462,10 @@ pub fn render_sunny_char(
     let seed = (x as usize).wrapping_mul(31).wrapping_add(y as usize * 17);
     if seed % 150 < 2 {
         let ch = SUN_CHARS[seed % 3]; // Small sparkle
-        return Span::styled(ch.to_string(), Style::new().fg(Color::Rgb(200, 180, 80)));
+        return Some((ch, Color::Rgb(200, 180, 80)));
     }
 
-    Span::raw(" ")
+    None
 }
 
 // ========== CLOUDY (Stateless) ==========
@@ -506,7 +487,7 @@ pub fn render_cloudy_char(
     height: u16,
     elapsed_ms: u64,
     speed: AnimationSpeed,
-) -> Span<'static> {
+) -> Cell {
     let x_norm = x as f32 / width.max(1) as f32;
     let y_norm = y as f32 / height.max(1) as f32;
 
@@ -526,7 +507,7 @@ pub fn render_cloudy_char(
     let final_density = density * vertical_factor;
 
     if final_density < 0.2 {
-        return Span::raw(" ");
+        return None;
     }
 
     // Character based on density
@@ -544,7 +525,7 @@ pub fn render_cloudy_char(
     let gray = (120.0 + final_density * 60.0) as u8;
     let color = Color::Rgb(gray, gray + 5, gray + 10);
 
-    Span::styled(ch.to_string(), Style::new().fg(color))
+    Some((ch, color))
 }
 
 // ========== FOGGY (Stateless) ==========
@@ -569,7 +550,7 @@ pub fn render_foggy_char(
     height: u16,
     elapsed_ms: u64,
     speed: AnimationSpeed,
-) -> Span<'static> {
+) -> Cell {
     let w_f = width.max(1) as f32;
     let h_f = height.max(1) as f32;
 
@@ -598,7 +579,7 @@ pub fn render_foggy_char(
 
     // Sparse fog - only show when density is high enough
     if final_density < 0.35 {
-        return Span::raw(" ");
+        return None;
     }
 
     // Further sparsity based on position hash for natural gaps
@@ -607,7 +588,7 @@ pub fn render_foggy_char(
         .wrapping_add((y as usize).wrapping_mul(17));
     let threshold = 0.35 + ((seed % 30) as f32 / 100.0);
     if final_density < threshold {
-        return Span::raw(" ");
+        return None;
     }
 
     // Character selection - use softer chars for lighter fog
@@ -625,5 +606,25 @@ pub fn render_foggy_char(
     let gray = (100.0 + intensity * 55.0) as u8;
     let color = Color::Rgb(gray, gray + 8, gray + 20);
 
-    Span::styled(ch.to_string(), Style::new().fg(color))
+    Some((ch, color))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regression property for the off-by-one lightning duration: a flash lasts
+    /// 100-250 ms for every seed, and every duration in that range occurs.
+    #[test]
+    fn lightning_lasts_100_to_250_ms_inclusive() {
+        let mut seen = std::collections::BTreeSet::new();
+        for seed in (0..2_000).chain([u64::MAX - 1, u64::MAX]) {
+            let mut storm = init_storm(4, 4, seed);
+            storm.next_lightning_interval = 0;
+            update_storm(&mut storm, 1, 1, 4, AnimationSpeed::Medium);
+            assert_eq!(storm.flash_intensity, 1.0);
+            seen.insert(storm.lightning_duration_ms);
+        }
+        assert!(seen.iter().copied().eq(100..=250), "{seen:?}");
+    }
 }

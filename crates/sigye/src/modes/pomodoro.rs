@@ -35,7 +35,7 @@ impl PomodoroMode {
     pub fn new(work_mins: u32, sessions: u32, focus_mins: u32) -> Self {
         Self {
             phase: PomodoroPhase::Work,
-            remaining_secs: work_mins * 60,
+            remaining_secs: work_mins.saturating_mul(60),
             sessions_completed: sessions,
             total_focus_secs: focus_mins as u64 * 60,
             last_tick: Instant::now(),
@@ -80,7 +80,7 @@ impl PomodoroMode {
     pub fn transition_phase(&mut self, ctx: &mut RenderContext, completed: bool) {
         let finished_work = self.phase == PomodoroPhase::Work && completed;
         if finished_work {
-            self.sessions_completed += 1;
+            self.sessions_completed = self.sessions_completed.saturating_add(1);
         }
 
         // Determine next phase
@@ -126,27 +126,14 @@ impl PomodoroMode {
     }
 }
 
-/// Get the duration in seconds for a given phase from config.
-fn phase_duration_secs(phase: PomodoroPhase, ctx: &RenderContext) -> u32 {
-    match phase {
-        PomodoroPhase::Work => ctx.config.pomodoro_work_mins * 60,
-        PomodoroPhase::ShortBreak => ctx.config.pomodoro_break_mins * 60,
-        PomodoroPhase::LongBreak => ctx.config.pomodoro_long_break_mins * 60,
-    }
-}
-
-impl Mode for PomodoroMode {
-    fn display_mode(&self) -> DisplayMode {
-        DisplayMode::Pomodoro
-    }
-
-    fn tick(&mut self, ctx: &mut RenderContext) {
+impl PomodoroMode {
+    /// Count down to `now`. Split from `tick` so tests can supply the clock.
+    fn tick_at(&mut self, now: Instant, ctx: &mut RenderContext) {
         if !self.running {
             return;
         }
 
-        let elapsed_secs = self.last_tick.elapsed().as_secs() as u32;
-
+        let elapsed_secs = now.saturating_duration_since(self.last_tick).as_secs() as u32;
         if elapsed_secs >= 1 {
             // Advance by the whole seconds consumed, keeping the fraction for the next
             // tick. Resetting to `now` would drop it and run the timer slow.
@@ -162,6 +149,27 @@ impl Mode for PomodoroMode {
                 self.transition_phase(ctx, true);
             }
         }
+    }
+}
+
+/// Get the duration in seconds for a given phase from config. The minutes are
+/// whatever the config file holds, so the conversion saturates.
+fn phase_duration_secs(phase: PomodoroPhase, ctx: &RenderContext) -> u32 {
+    let mins = match phase {
+        PomodoroPhase::Work => ctx.config.pomodoro_work_mins,
+        PomodoroPhase::ShortBreak => ctx.config.pomodoro_break_mins,
+        PomodoroPhase::LongBreak => ctx.config.pomodoro_long_break_mins,
+    };
+    mins.saturating_mul(60)
+}
+
+impl Mode for PomodoroMode {
+    fn display_mode(&self) -> DisplayMode {
+        DisplayMode::Pomodoro
+    }
+
+    fn tick(&mut self, ctx: &mut RenderContext) {
+        self.tick_at(Instant::now(), ctx);
     }
 
     fn render(&self, frame: &mut Frame, ctx: &RenderContext) {
@@ -272,55 +280,136 @@ mod tests {
     // Tests back-date `last_tick` by seconds only: on Windows `Instant` counts from
     // boot, and a freshly started CI runner may not have minutes to subtract.
 
+    /// Regression property for drift and for focus time that counted wall-clock
+    /// time: across any mix of frame intervals and pauses, focus time is exactly
+    /// the whole seconds the work timer ran, and `remaining + focus` is the phase
+    /// length. A pause adds nothing however long it lasts.
     #[test]
-    fn focus_time_counts_only_seconds_the_work_timer_ran() {
+    fn focus_time_is_exactly_the_seconds_the_work_timer_ran() {
+        for frame_ms in [16, 100, 999, 1_000, 1_001, 1_500, 2_500] {
+            for pause_ms in [0, 1, 999, 60_000, 86_400_000] {
+                let mut ctx = RenderContext::for_test();
+                let mut pomodoro = running_pomodoro(&ctx);
+                let mut now = pomodoro.last_tick;
+                let mut ran_secs = 0;
+
+                for _stretch in 0..4 {
+                    // Run for 30 s of frames, counting the whole seconds since resuming.
+                    let resumed = now;
+                    for _ in 0..30_000 / frame_ms {
+                        now += Duration::from_millis(frame_ms);
+                        pomodoro.tick_at(now, &mut ctx);
+                    }
+                    ran_secs += (now - resumed).as_secs();
+                    assert_eq!(pomodoro.total_focus_secs, ran_secs, "{frame_ms} ms frames");
+                    assert_eq!(u64::from(pomodoro.remaining_secs), 25 * 60 - ran_secs);
+
+                    // Pause, let time pass with frames still arriving, resume.
+                    pomodoro.toggle(&ctx);
+                    now += Duration::from_millis(pause_ms);
+                    pomodoro.tick_at(now, &mut ctx);
+                    assert_eq!(pomodoro.total_focus_secs, ran_secs, "paused {pause_ms} ms");
+                    pomodoro.toggle(&ctx);
+                    pomodoro.last_tick = now;
+                }
+            }
+        }
+    }
+
+    /// Break phases never add focus time, however long they run.
+    #[test]
+    fn breaks_add_no_focus_time() {
         let mut ctx = RenderContext::for_test();
         let mut pomodoro = running_pomodoro(&ctx);
-        pomodoro.last_tick = Instant::now() - Duration::from_millis(2500);
-        pomodoro.tick(&mut ctx);
-
-        // Time spent paused adds nothing; only ticks while running count.
+        pomodoro.transition_phase(&mut ctx, false);
+        assert!(pomodoro.phase.is_break());
         pomodoro.toggle(&ctx);
-        pomodoro.last_tick = Instant::now() - Duration::from_millis(2500);
-        pomodoro.tick(&mut ctx);
-
-        assert_eq!(pomodoro.total_focus_secs, 2);
-        assert_eq!(pomodoro.remaining_secs, 25 * 60 - 2);
+        let start = pomodoro.last_tick;
+        for secs in 1..=10 * 60 {
+            pomodoro.tick_at(start + Duration::from_secs(secs), &mut ctx);
+        }
+        assert_eq!(pomodoro.phase, PomodoroPhase::Work);
+        assert_eq!(pomodoro.total_focus_secs, 0);
     }
 
+    /// Regression property for skipped phases counting as sessions: over every
+    /// long-break interval and every pattern of finishing or skipping six work
+    /// phases, only finished ones count, a long break follows exactly every
+    /// `until`-th finished session, and a skip always leads to a short break.
     #[test]
-    fn a_completed_work_phase_counts_as_a_session_and_a_skipped_one_does_not() {
+    fn only_completed_work_phases_count_as_sessions() {
         let mut ctx = RenderContext::for_test();
-        ctx.config.pomodoro_sessions_until_long = 1;
-
-        let mut skipped = running_pomodoro(&ctx);
-        skipped.transition_phase(&mut ctx, false);
-        assert_eq!(skipped.sessions_completed, 0);
-        assert_eq!(skipped.phase, PomodoroPhase::ShortBreak);
-
-        let mut finished = running_pomodoro(&ctx);
-        finished.remaining_secs = 2;
-        finished.last_tick = Instant::now() - Duration::from_millis(2500);
-        finished.tick(&mut ctx);
-        assert_eq!(finished.sessions_completed, 1);
-        assert_eq!(finished.total_focus_secs, 2);
-        assert_eq!(finished.phase, PomodoroPhase::LongBreak);
-        assert!(!finished.started);
+        for until in 1..=5 {
+            ctx.config.pomodoro_sessions_until_long = until;
+            for pattern in 0..1u32 << 6 {
+                let mut pomodoro = PomodoroMode::new(25, 0, 0);
+                let mut finished = 0;
+                for phase in 0..6 {
+                    assert_eq!(pomodoro.phase, PomodoroPhase::Work);
+                    let completes = pattern >> phase & 1 == 1;
+                    if completes {
+                        pomodoro.toggle(&ctx);
+                        let end = pomodoro.last_tick + Duration::from_secs(25 * 60);
+                        pomodoro.tick_at(end, &mut ctx);
+                        finished += 1;
+                    } else {
+                        pomodoro.transition_phase(&mut ctx, false);
+                    }
+                    assert_eq!(pomodoro.sessions_completed, finished);
+                    assert_eq!(ctx.config.pomodoro_sessions_completed, finished);
+                    let long = completes && finished.is_multiple_of(until);
+                    let expected = if long {
+                        PomodoroPhase::LongBreak
+                    } else {
+                        PomodoroPhase::ShortBreak
+                    };
+                    assert_eq!(
+                        pomodoro.phase, expected,
+                        "until {until} pattern {pattern:06b}"
+                    );
+                    assert!(!pomodoro.started && !pomodoro.running);
+                    pomodoro.transition_phase(&mut ctx, false);
+                }
+                assert_eq!(pomodoro.total_focus_secs, u64::from(finished) * 25 * 60);
+            }
+        }
     }
 
+    /// Regression property for settings that only applied to the next phase: in
+    /// every phase, a duration change resizes the countdown until it has been
+    /// started, and never after (paused or running), until it is reset.
     #[test]
     fn settings_resize_a_phase_only_until_it_starts() {
-        let mut ctx = RenderContext::for_test();
-        let mut pomodoro = PomodoroMode::new(25, 0, 0);
-        ctx.config.pomodoro_work_mins = 50;
-        pomodoro.sync_duration(&ctx);
-        assert_eq!(pomodoro.remaining_secs, 50 * 60);
+        for phase in [
+            PomodoroPhase::Work,
+            PomodoroPhase::ShortBreak,
+            PomodoroPhase::LongBreak,
+        ] {
+            for mins in [1, 3, 15, 25, 60, 240] {
+                let mut ctx = RenderContext::for_test();
+                let mut pomodoro = PomodoroMode::new(25, 0, 0);
+                pomodoro.phase = phase;
+                let set_all = |ctx: &mut RenderContext, mins| {
+                    ctx.config.pomodoro_work_mins = mins;
+                    ctx.config.pomodoro_break_mins = mins;
+                    ctx.config.pomodoro_long_break_mins = mins;
+                };
 
-        pomodoro.toggle(&ctx);
-        pomodoro.toggle(&ctx);
-        ctx.config.pomodoro_work_mins = 15;
-        pomodoro.sync_duration(&ctx);
-        assert_eq!(pomodoro.remaining_secs, 50 * 60);
+                set_all(&mut ctx, mins);
+                pomodoro.sync_duration(&ctx);
+                assert_eq!(pomodoro.remaining_secs, mins * 60, "{phase:?}");
+
+                set_all(&mut ctx, mins + 7);
+                pomodoro.toggle(&ctx);
+                pomodoro.sync_duration(&ctx);
+                pomodoro.toggle(&ctx);
+                pomodoro.sync_duration(&ctx);
+                assert_eq!(pomodoro.remaining_secs, mins * 60, "{phase:?} started");
+
+                pomodoro.reset(&ctx);
+                assert_eq!(pomodoro.remaining_secs, (mins + 7) * 60, "{phase:?} reset");
+            }
+        }
     }
 
     #[cfg(unix)]

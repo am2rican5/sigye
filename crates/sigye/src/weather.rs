@@ -155,17 +155,7 @@ impl WeatherMonitor {
             let mut next_fetch = Instant::now();
             while running.load(Ordering::Relaxed) {
                 if Instant::now() >= next_fetch {
-                    next_fetch = Instant::now()
-                        + match fetch_weather(&location) {
-                            Ok(data) => {
-                                *weather.write().unwrap_or_else(PoisonError::into_inner) =
-                                    Some(data);
-                                FETCH_INTERVAL
-                            }
-                            // Keep showing the last weather fetched: a slightly stale
-                            // guess beats a placeholder. Retry soon.
-                            Err(_) => RETRY_INTERVAL,
-                        };
+                    next_fetch = Instant::now() + record_fetch(&weather, fetch_weather(&location));
                 }
                 thread::sleep(POLL_INTERVAL);
             }
@@ -202,6 +192,22 @@ impl WeatherMonitor {
 impl Drop for WeatherMonitor {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+/// Store the outcome of a fetch and return how long to wait before the next one.
+fn record_fetch(
+    weather: &RwLock<Option<WeatherData>>,
+    result: Result<WeatherData, String>,
+) -> Duration {
+    match result {
+        Ok(data) => {
+            *weather.write().unwrap_or_else(PoisonError::into_inner) = Some(data);
+            FETCH_INTERVAL
+        }
+        // Keep showing the last weather fetched: a slightly stale guess beats a
+        // placeholder. Retry soon.
+        Err(_) => RETRY_INTERVAL,
     }
 }
 
@@ -300,17 +306,16 @@ fn parse_time_to_minutes(time_str: &str) -> Option<u32> {
         return None;
     }
 
-    let mut hours: u32 = time_parts[0].parse().ok()?;
+    let hours: u32 = time_parts[0].parse().ok()?;
     let minutes: u32 = time_parts[1].parse().ok()?;
-    let is_pm = parts[1].to_uppercase() == "PM";
-
-    if is_pm && hours != 12 {
-        hours += 12;
-    } else if !is_pm && hours == 12 {
-        hours = 0;
+    // This is network input: reject what is not a 12-hour clock time rather than
+    // return minutes past the end of the day.
+    if hours > 12 || minutes >= 60 {
+        return None;
     }
+    let is_pm = parts[1].eq_ignore_ascii_case("PM");
 
-    Some(hours * 60 + minutes)
+    Some((hours % 12 + if is_pm { 12 } else { 0 }) * 60 + minutes)
 }
 
 /// Percent-encode a location for the wttr.in URL path (spaces become `+`), so
@@ -505,36 +510,92 @@ mod tests {
         );
     }
 
-    #[test]
-    fn time_of_day_has_half_hour_twilight_around_sunrise_and_sunset() {
-        let (sunrise, sunset) = (6 * 60, 18 * 60);
-        let at = |h: u32, m: u32| time_of_day(h * 60 + m, sunrise, sunset);
-        assert_eq!(at(5, 29), TimeOfDay::Night);
-        assert_eq!(at(5, 30), TimeOfDay::Dawn);
-        assert_eq!(at(6, 0), TimeOfDay::Day);
-        assert_eq!(at(17, 59), TimeOfDay::Day);
-        assert_eq!(at(18, 0), TimeOfDay::Dusk);
-        assert_eq!(at(18, 30), TimeOfDay::Night);
+    /// wttr.in's "hh:mm AM" form of `minutes` past midnight.
+    fn clock_string(minutes: u32) -> String {
+        let (hour, minute) = (minutes / 60, minutes % 60);
+        let meridiem = if hour < 12 { "AM" } else { "PM" };
+        format!("{:02}:{minute:02} {meridiem}", (hour + 11) % 12 + 1)
     }
 
+    /// Regression property for the time of day frozen at fetch time: for every
+    /// sunrise and sunset on a quarter-hour grid and every minute of the day, the
+    /// classification is dawn for the 30 minutes before sunrise, dusk for the 30
+    /// after sunset, day between them and night otherwise.
+    #[test]
+    fn every_minute_of_the_day_is_classified_against_sunrise_and_sunset() {
+        for sunrise in (0..12 * 60).step_by(15) {
+            for sunset in (12 * 60..24 * 60).step_by(15) {
+                for minutes in 0..24 * 60 {
+                    let expected = if minutes + 30 >= sunrise && minutes < sunrise {
+                        TimeOfDay::Dawn
+                    } else if minutes >= sunset && minutes < sunset + 30 {
+                        TimeOfDay::Dusk
+                    } else if minutes >= sunrise && minutes < sunset {
+                        TimeOfDay::Day
+                    } else {
+                        TimeOfDay::Night
+                    };
+                    assert_eq!(time_of_day(minutes, sunrise, sunset), expected);
+                }
+            }
+        }
+    }
+
+    /// The same property end to end, from the strings wttr.in sends: under a clear
+    /// sky the background is the dawn twilight for exactly the 30 minutes before
+    /// sunrise and the dusk twilight for exactly the 30 after sunset, so neither
+    /// can be missed between two fetches.
     #[test]
     fn background_follows_the_clock_between_fetches() {
-        let weather = WeatherData {
-            sunrise: Some("06:00 AM".into()),
-            sunset: Some("06:00 PM".into()),
-            latitude: 40.0,
-            ..Default::default()
-        };
-        assert_eq!(
-            weather.background_at(5 * 60 + 45),
-            BackgroundStyle::TwilightDawn
-        );
-        assert_eq!(weather.background_at(12 * 60), BackgroundStyle::Sunny);
-        assert_eq!(
-            weather.background_at(18 * 60 + 10),
-            BackgroundStyle::TwilightDusk
-        );
-        assert_eq!(weather.background_at(23 * 60), BackgroundStyle::Starfield);
+        for sunrise in (30..12 * 60).step_by(45) {
+            for sunset in (12 * 60..=23 * 60 + 30).step_by(45) {
+                let weather = WeatherData {
+                    sunrise: Some(clock_string(sunrise)),
+                    sunset: Some(clock_string(sunset)),
+                    latitude: 40.0,
+                    ..Default::default()
+                };
+                let minutes_showing = |style| {
+                    (0..24 * 60)
+                        .filter(|&minutes| weather.background_at(minutes) == style)
+                        .collect::<Vec<_>>()
+                };
+                let dawn = minutes_showing(BackgroundStyle::TwilightDawn);
+                let dusk = minutes_showing(BackgroundStyle::TwilightDusk);
+                assert!(dawn.iter().copied().eq(sunrise - 30..sunrise), "{sunrise}");
+                assert!(dusk.iter().copied().eq(sunset..sunset + 30), "{sunset}");
+                assert_eq!(weather.background_at(sunrise), BackgroundStyle::Sunny);
+                assert_eq!(weather.background_at(sunset - 1), BackgroundStyle::Sunny);
+            }
+        }
+    }
+
+    /// Regression property for a failed fetch discarding the weather: after any
+    /// sequence of successes and failures, the weather shown is the last one that
+    /// was fetched, and a failure is retried sooner than a success is refreshed.
+    #[test]
+    fn a_failed_fetch_keeps_the_last_weather_and_retries_sooner() {
+        const { assert!(RETRY_INTERVAL.as_secs() < FETCH_INTERVAL.as_secs()) };
+        for pattern in 0..1u32 << 7 {
+            let monitor = WeatherMonitor::new(String::new());
+            let mut last_fetched = None;
+            for step in 0..7 {
+                let ok = pattern >> step & 1 == 1;
+                let result = if ok {
+                    last_fetched = Some(step);
+                    Ok(WeatherData {
+                        temp_c: step,
+                        ..Default::default()
+                    })
+                } else {
+                    Err("offline".to_string())
+                };
+                let wait = record_fetch(&monitor.weather, result);
+                assert_eq!(wait, if ok { FETCH_INTERVAL } else { RETRY_INTERVAL });
+                let shown = monitor.weather.read().unwrap().as_ref().map(|w| w.temp_c);
+                assert_eq!(shown, last_fetched, "pattern {pattern:07b} step {step}");
+            }
+        }
     }
 
     #[test]
@@ -565,20 +626,85 @@ mod tests {
         assert_eq!(weather.sunset.as_deref(), Some("04:05 PM"));
     }
 
+    /// Every minute of the day survives a round trip through wttr.in's format, and
+    /// anything else, including out-of-range and overflowing numbers from the
+    /// network, is rejected rather than turned into a time past midnight.
     #[test]
-    fn test_parse_time_to_minutes() {
-        assert_eq!(parse_time_to_minutes("06:45 AM"), Some(6 * 60 + 45));
-        assert_eq!(parse_time_to_minutes("12:00 PM"), Some(12 * 60));
-        assert_eq!(parse_time_to_minutes("12:00 AM"), Some(0));
-        assert_eq!(parse_time_to_minutes("06:30 PM"), Some(18 * 60 + 30));
+    fn parse_time_to_minutes_accepts_exactly_the_minutes_of_a_day() {
+        for minutes in 0..24 * 60 {
+            assert_eq!(parse_time_to_minutes(&clock_string(minutes)), Some(minutes));
+        }
+        assert_eq!(parse_time_to_minutes("6:05 pm"), Some(18 * 60 + 5));
+
+        let numbers = [
+            "0",
+            "1",
+            "12",
+            "13",
+            "59",
+            "60",
+            "99",
+            "4294967295",
+            "99999999999",
+            "-1",
+        ];
+        for hour in numbers {
+            for minute in numbers {
+                for meridiem in ["AM", "PM", "am", ""] {
+                    let parsed = parse_time_to_minutes(&format!("{hour}:{minute} {meridiem}"));
+                    assert!(
+                        parsed.is_none_or(|minutes| minutes < 24 * 60),
+                        "{hour}:{minute}"
+                    );
+                }
+            }
+        }
+        for junk in ["", "noon", "06:45", "06:45:00 AM", ": AM", "06 45 AM"] {
+            assert_eq!(parse_time_to_minutes(junk), None, "{junk:?}");
+        }
     }
 
+    /// Regression property for locations that broke the URL: every character,
+    /// ASCII or not, is encoded to URL-safe characters and decodes back unchanged.
     #[test]
-    fn test_url_encode() {
-        assert_eq!(url_encode("New York"), "New+York");
+    fn url_encode_is_url_safe_and_reversible() {
+        fn decode(encoded: &str) -> String {
+            let mut bytes = Vec::new();
+            let mut rest = encoded.as_bytes();
+            while let [first, tail @ ..] = rest {
+                rest = tail;
+                match first {
+                    b'+' => bytes.push(b' '),
+                    b'%' => {
+                        let hex = std::str::from_utf8(&rest[..2]).unwrap();
+                        bytes.push(u8::from_str_radix(hex, 16).unwrap());
+                        rest = &rest[2..];
+                    }
+                    other => bytes.push(*other),
+                }
+            }
+            String::from_utf8(bytes).unwrap()
+        }
+
+        let every_char = (0..=0x2FFFF).filter_map(char::from_u32).map(String::from);
+        let places = [
+            "New York",
+            "Seoul, Korea",
+            "\u{c11c}\u{c6b8}",
+            "a/b?c#d&e=f%20+g",
+            "",
+        ];
+        for location in every_char.chain(places.map(String::from)) {
+            let encoded = url_encode(&location);
+            assert!(
+                encoded
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.~+%".contains(&b)),
+                "{location:?} -> {encoded}"
+            );
+            assert_eq!(decode(&encoded), location);
+        }
         assert_eq!(url_encode("Seoul, Korea"), "Seoul%2C+Korea");
-        assert_eq!(url_encode("서울"), "%EC%84%9C%EC%9A%B8");
-        assert_eq!(url_encode("a/b?c#d&e"), "a%2Fb%3Fc%23d%26e");
     }
 
     #[test]

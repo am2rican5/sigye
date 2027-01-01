@@ -300,7 +300,7 @@ mod tests {
     }
 
     #[test]
-    fn load_from_returns_defaults_for_a_missing_file_and_errors_on_a_bad_one() {
+    fn load_from_returns_defaults_for_a_missing_file_and_reads_a_good_one() {
         let dir = std::env::temp_dir().join(format!("sigye-config-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");
@@ -311,24 +311,88 @@ mod tests {
         fs::write(&path, "font_name = \"Doom\"\n").unwrap();
         assert_eq!(Config::load_from(&path).unwrap().font_name, "Doom");
 
-        fs::write(&path, "pomodoro_work_mins = \"twenty\"\n").unwrap();
-        let error = Config::load_from(&path).unwrap_err().to_string();
-        assert!(error.contains("config.toml"), "{error}");
-        assert!(error.contains("pomodoro_work_mins"), "{error}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Regression property for a broken config silently replaced by defaults (and
+    /// then saved over the user's file): a wrong type in any field, or a file that
+    /// is not TOML at all, is an error naming the file, and the file is untouched.
+    #[test]
+    fn a_broken_config_is_always_an_error_and_never_defaults() {
+        let dir = std::env::temp_dir().join(format!("sigye-config-broken-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+
+        let defaults = toml::Value::try_from(Config::default()).unwrap();
+        let mut broken: Vec<(String, String)> = defaults
+            .as_table()
+            .unwrap()
+            .iter()
+            .map(|(field, value)| {
+                let wrong = if value.is_str() { "42" } else { "\"text\"" };
+                (field.clone(), format!("{field} = {wrong}\n"))
+            })
+            .collect();
+        for field in ["on_complete", "on_start", "on_break"] {
+            broken.push((field.to_string(), format!("{field} = 42\n")));
+        }
+        assert_eq!(broken.len(), 24, "every field of Config is covered");
+        for syntax in [
+            "font_name = ",
+            "= 3",
+            "[unclosed",
+            "font_name = \"a\"\nfont_name = \"b\"",
+        ] {
+            broken.push(("config.toml".to_string(), syntax.to_string()));
+        }
+        broken.push((
+            "countdown_events".to_string(),
+            "[[countdown_events]]\nname = \"no target\"\n".to_string(),
+        ));
+
+        for (field, contents) in broken {
+            fs::write(&path, &contents).unwrap();
+            let error = match Config::load_from(&path) {
+                Ok(_) => panic!("{contents:?} loaded as a valid config"),
+                Err(error) => error.to_string(),
+            };
+            assert!(error.contains("config.toml"), "{error}");
+            assert!(error.contains(&field), "{field}: {error}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), contents);
+        }
 
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Whatever is saved loads back the same, so saving never loses a setting.
     #[test]
-    fn minimal_mode_round_trips() {
+    fn every_field_round_trips_through_a_saved_file() {
+        let dir = std::env::temp_dir().join(format!("sigye-config-trip-{}", std::process::id()));
+        let path = dir.join("nested").join("config.toml");
         let config = Config {
+            font_name: "Doom".into(),
+            colon_blink: true,
+            weather_location: "\u{c11c}\u{c6b8}, \"KR\"".into(),
+            show_seconds: false,
             minimal_mode: true,
+            pomodoro_work_mins: u32::MAX,
+            pomodoro_sessions_until_long: 0,
+            world_clock_zones: vec!["a=b".into(), String::new()],
+            on_complete: Some("echo 'done' \\ \n".into()),
+            on_break: Some(String::new()),
+            countdown_events: vec![CountdownEvent {
+                name: "\u{c0dd}\u{c77c}".into(),
+                target: "2030-01-01".into(),
+                since: true,
+            }],
             ..Config::default()
         };
 
-        let encoded = toml::to_string(&config).unwrap();
-        let decoded: Config = toml::from_str(&encoded).unwrap();
+        config.save_to(&path).unwrap();
+        let loaded = Config::load_from(&path).unwrap();
 
-        assert!(decoded.minimal_mode);
+        let as_toml = |config: &Config| toml::Value::try_from(config).unwrap();
+        assert_eq!(as_toml(&loaded), as_toml(&config));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

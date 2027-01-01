@@ -40,7 +40,7 @@ use modes::pomodoro::PomodoroMode;
 use modes::stopwatch::StopwatchMode;
 use modes::timer::{self, TimerMode};
 use modes::world_clock::WorldClockMode;
-use settings::SettingsDialog;
+use settings::{SettingsDialog, SettingsSnapshot};
 use sigye_background::BackgroundState;
 use system_metrics::SystemMonitor;
 use weather::WeatherMonitor;
@@ -764,20 +764,26 @@ impl App {
 
     /// Apply current dialog values as live preview.
     fn apply_preview(&mut self) {
-        self.ctx.current_font = self.settings_dialog.selected_font().to_string();
-        self.ctx.color_theme = self.settings_dialog.color_theme;
-        self.ctx.time_format = self.settings_dialog.time_format;
-        self.ctx.animation_style = self.settings_dialog.animation_style;
-        self.ctx.animation_speed = self.settings_dialog.animation_speed;
-        self.ctx.colon_blink = self.settings_dialog.colon_blink;
-        self.ctx.show_seconds = self.settings_dialog.show_seconds;
-        self.ctx.background_style = self.settings_dialog.background_style;
-        self.ctx.config.pomodoro_work_mins = self.settings_dialog.pomodoro_work_mins;
-        self.ctx.config.pomodoro_break_mins = self.settings_dialog.pomodoro_break_mins;
-        self.ctx.config.pomodoro_long_break_mins = self.settings_dialog.pomodoro_long_break_mins;
-        self.ctx.config.pomodoro_sound = self.settings_dialog.pomodoro_sound;
-        self.ctx.config.desktop_notifications = self.settings_dialog.desktop_notifications;
-        self.ctx.config.timer_duration_mins = self.settings_dialog.timer_duration_mins;
+        let font = self.settings_dialog.selected_font().to_string();
+        self.apply_settings(font, self.settings_dialog.values);
+    }
+
+    /// Make `font` and `values` the settings the app runs with.
+    fn apply_settings(&mut self, font: String, values: SettingsSnapshot) {
+        self.ctx.current_font = font;
+        self.ctx.color_theme = values.color_theme;
+        self.ctx.time_format = values.time_format;
+        self.ctx.animation_style = values.animation_style;
+        self.ctx.animation_speed = values.animation_speed;
+        self.ctx.colon_blink = values.colon_blink;
+        self.ctx.show_seconds = values.show_seconds;
+        self.ctx.background_style = values.background_style;
+        self.ctx.config.pomodoro_work_mins = values.pomodoro_work_mins;
+        self.ctx.config.pomodoro_break_mins = values.pomodoro_break_mins;
+        self.ctx.config.pomodoro_long_break_mins = values.pomodoro_long_break_mins;
+        self.ctx.config.pomodoro_sound = values.pomodoro_sound;
+        self.ctx.config.desktop_notifications = values.desktop_notifications;
+        self.ctx.config.timer_duration_mins = values.timer_duration_mins;
         self.sync_mode_durations();
         self.update_background_monitors();
     }
@@ -796,21 +802,25 @@ impl App {
 
     /// Open settings dialog with current settings.
     fn open_settings(&mut self) {
+        let (ctx, config) = (&self.ctx, &self.ctx.config);
         self.settings_dialog.open(
-            &self.ctx.current_font,
-            self.ctx.color_theme,
-            self.ctx.time_format,
-            self.ctx.animation_style,
-            self.ctx.animation_speed,
-            self.ctx.colon_blink,
-            self.ctx.show_seconds,
-            self.ctx.background_style,
-            self.ctx.config.pomodoro_work_mins,
-            self.ctx.config.pomodoro_break_mins,
-            self.ctx.config.pomodoro_long_break_mins,
-            self.ctx.config.pomodoro_sound,
-            self.ctx.config.desktop_notifications,
-            self.ctx.config.timer_duration_mins,
+            &ctx.current_font,
+            SettingsSnapshot {
+                font_index: 0, // `open` finds it from the font name
+                color_theme: ctx.color_theme,
+                time_format: ctx.time_format,
+                animation_style: ctx.animation_style,
+                animation_speed: ctx.animation_speed,
+                background_style: ctx.background_style,
+                colon_blink: ctx.colon_blink,
+                show_seconds: ctx.show_seconds,
+                pomodoro_work_mins: config.pomodoro_work_mins,
+                pomodoro_break_mins: config.pomodoro_break_mins,
+                pomodoro_long_break_mins: config.pomodoro_long_break_mins,
+                pomodoro_sound: config.pomodoro_sound,
+                desktop_notifications: config.desktop_notifications,
+                timer_duration_mins: config.timer_duration_mins,
+            },
         );
     }
 
@@ -825,8 +835,8 @@ impl App {
         self.ctx.config.colon_blink = self.ctx.colon_blink;
         self.ctx.config.show_seconds = self.ctx.show_seconds;
         self.ctx.config.background_style = self.ctx.background_style;
-        self.ctx.config.desktop_notifications = self.settings_dialog.desktop_notifications;
-        self.ctx.config.timer_duration_mins = self.settings_dialog.timer_duration_mins;
+        self.ctx.config.desktop_notifications = self.settings_dialog.values.desktop_notifications;
+        self.ctx.config.timer_duration_mins = self.settings_dialog.values.timer_duration_mins;
 
         if let Err(e) = self.ctx.save_config() {
             eprintln!("Warning: Failed to save config: {e}");
@@ -837,25 +847,8 @@ impl App {
 
     /// Cancel settings and revert to original values.
     fn cancel_settings(&mut self) {
-        // Revert to original values
-        self.ctx.current_font = self.settings_dialog.original_font().to_string();
-        let original = *self.settings_dialog.original();
-        self.ctx.color_theme = original.color_theme;
-        self.ctx.time_format = original.time_format;
-        self.ctx.animation_style = original.animation_style;
-        self.ctx.animation_speed = original.animation_speed;
-        self.ctx.colon_blink = original.colon_blink;
-        self.ctx.show_seconds = original.show_seconds;
-        self.ctx.background_style = original.background_style;
-        self.ctx.config.pomodoro_work_mins = original.pomodoro_work_mins;
-        self.ctx.config.pomodoro_break_mins = original.pomodoro_break_mins;
-        self.ctx.config.pomodoro_long_break_mins = original.pomodoro_long_break_mins;
-        self.ctx.config.pomodoro_sound = original.pomodoro_sound;
-        self.ctx.config.desktop_notifications = original.desktop_notifications;
-        self.ctx.config.timer_duration_mins = original.timer_duration_mins;
-        self.sync_mode_durations();
-        self.update_background_monitors();
-
+        let font = self.settings_dialog.original_font().to_string();
+        self.apply_settings(font, *self.settings_dialog.original());
         self.settings_dialog.close();
     }
 
@@ -970,73 +963,79 @@ impl App {
     }
 }
 
-/// Parse a string into a ColorTheme (case-insensitive).
+/// Lower-case a name given on the command line and drop spaces, hyphens and
+/// underscores, so "Heat Map", "heat-map" and "HeatMap" all name the same thing.
+fn normalized(name: &str) -> String {
+    name.chars()
+        .filter(|ch| !matches!(ch, ' ' | '-' | '_'))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Parse a color theme name.
 fn parse_color_theme(s: &str) -> Option<ColorTheme> {
-    let lower = s.to_lowercase();
-    match lower.as_str() {
-        "cyan" => Some(ColorTheme::Cyan),
-        "green" => Some(ColorTheme::Green),
-        "white" => Some(ColorTheme::White),
-        "magenta" => Some(ColorTheme::Magenta),
-        "yellow" => Some(ColorTheme::Yellow),
-        "red" => Some(ColorTheme::Red),
-        "blue" => Some(ColorTheme::Blue),
-        "rainbow" => Some(ColorTheme::Rainbow),
-        "rainbowvertical" | "rainbow-vertical" => Some(ColorTheme::RainbowVertical),
-        "gradientwarm" | "gradient-warm" | "warm" => Some(ColorTheme::GradientWarm),
-        "gradientcool" | "gradient-cool" | "cool" => Some(ColorTheme::GradientCool),
-        "gradientocean" | "gradient-ocean" | "ocean" => Some(ColorTheme::GradientOcean),
-        "gradientneon" | "gradient-neon" | "neon" => Some(ColorTheme::GradientNeon),
-        "gradientfire" | "gradient-fire" | "fire" => Some(ColorTheme::GradientFire),
-        "gradientfrost" | "gradient-frost" | "frost" => Some(ColorTheme::GradientFrost),
-        "gradientaurora" | "gradient-aurora" | "aurora" => Some(ColorTheme::GradientAurora),
-        "gradientwinter" | "gradient-winter" | "winter" => Some(ColorTheme::GradientWinter),
-        "gradientsakura" | "gradient-sakura" | "sakura" => Some(ColorTheme::GradientSakura),
-        _ => None,
-    }
+    Some(match normalized(s).as_str() {
+        "cyan" => ColorTheme::Cyan,
+        "green" => ColorTheme::Green,
+        "white" => ColorTheme::White,
+        "magenta" => ColorTheme::Magenta,
+        "yellow" => ColorTheme::Yellow,
+        "red" => ColorTheme::Red,
+        "blue" => ColorTheme::Blue,
+        "rainbow" => ColorTheme::Rainbow,
+        "rainbowvertical" | "rainbowv" => ColorTheme::RainbowVertical,
+        "gradientwarm" | "warm" => ColorTheme::GradientWarm,
+        "gradientcool" | "cool" => ColorTheme::GradientCool,
+        "gradientocean" | "ocean" => ColorTheme::GradientOcean,
+        "gradientneon" | "neon" => ColorTheme::GradientNeon,
+        "gradientfire" | "fire" => ColorTheme::GradientFire,
+        "gradientfrost" | "frost" => ColorTheme::GradientFrost,
+        "gradientaurora" | "aurora" => ColorTheme::GradientAurora,
+        "gradientwinter" | "winter" => ColorTheme::GradientWinter,
+        "gradientsakura" | "sakura" => ColorTheme::GradientSakura,
+        _ => return None,
+    })
 }
 
-/// Parse a string into a BackgroundStyle (case-insensitive).
+/// Parse a background style name.
 fn parse_background_style(s: &str) -> Option<BackgroundStyle> {
-    let lower = s.to_lowercase();
-    match lower.as_str() {
-        "none" => Some(BackgroundStyle::None),
-        "starfield" | "stars" => Some(BackgroundStyle::Starfield),
-        "matrix" | "matrixrain" | "matrix-rain" => Some(BackgroundStyle::MatrixRain),
-        "gradient" | "gradientwave" | "gradient-wave" => Some(BackgroundStyle::GradientWave),
-        "snowfall" | "snow" => Some(BackgroundStyle::Snowfall),
-        "frost" => Some(BackgroundStyle::Frost),
-        "aurora" => Some(BackgroundStyle::Aurora),
-        "sunny" | "sun" => Some(BackgroundStyle::Sunny),
-        "rainy" | "rain" => Some(BackgroundStyle::Rainy),
-        "stormy" | "storm" => Some(BackgroundStyle::Stormy),
-        "windy" | "wind" => Some(BackgroundStyle::Windy),
-        "cloudy" | "clouds" => Some(BackgroundStyle::Cloudy),
-        "foggy" | "fog" => Some(BackgroundStyle::Foggy),
-        "weather" => Some(BackgroundStyle::Weather),
-        "dawn" | "twilightdawn" | "twilight-dawn" => Some(BackgroundStyle::TwilightDawn),
-        "dusk" | "twilightdusk" | "twilight-dusk" => Some(BackgroundStyle::TwilightDusk),
-        "cherryblossom" | "cherry-blossom" | "sakura" => Some(BackgroundStyle::CherryBlossom),
-        "systempulse" | "system-pulse" | "pulse" => Some(BackgroundStyle::SystemPulse),
-        "resourcewave" | "resource-wave" | "resource" => Some(BackgroundStyle::ResourceWave),
-        "dataflow" | "data-flow" => Some(BackgroundStyle::DataFlow),
-        "heatmap" | "heat-map" | "heat" => Some(BackgroundStyle::HeatMap),
-        _ => None,
-    }
+    Some(match normalized(s).as_str() {
+        "none" => BackgroundStyle::None,
+        "starfield" | "stars" => BackgroundStyle::Starfield,
+        "matrix" | "matrixrain" => BackgroundStyle::MatrixRain,
+        "gradient" | "gradientwave" => BackgroundStyle::GradientWave,
+        "snowfall" | "snow" => BackgroundStyle::Snowfall,
+        "frost" => BackgroundStyle::Frost,
+        "aurora" => BackgroundStyle::Aurora,
+        "sunny" | "sun" => BackgroundStyle::Sunny,
+        "rainy" | "rain" => BackgroundStyle::Rainy,
+        "stormy" | "storm" => BackgroundStyle::Stormy,
+        "windy" | "wind" => BackgroundStyle::Windy,
+        "cloudy" | "clouds" => BackgroundStyle::Cloudy,
+        "foggy" | "fog" => BackgroundStyle::Foggy,
+        "weather" => BackgroundStyle::Weather,
+        "dawn" | "twilightdawn" => BackgroundStyle::TwilightDawn,
+        "dusk" | "twilightdusk" => BackgroundStyle::TwilightDusk,
+        "cherryblossom" | "sakura" => BackgroundStyle::CherryBlossom,
+        "systempulse" | "syspulse" | "pulse" => BackgroundStyle::SystemPulse,
+        "resourcewave" | "resource" => BackgroundStyle::ResourceWave,
+        "dataflow" => BackgroundStyle::DataFlow,
+        "heatmap" | "heat" => BackgroundStyle::HeatMap,
+        _ => return None,
+    })
 }
 
-/// Parse a string into a DisplayMode (case-insensitive).
+/// Parse a display mode name.
 fn parse_display_mode(s: &str) -> Option<DisplayMode> {
-    let lower = s.to_lowercase();
-    match lower.as_str() {
-        "clock" => Some(DisplayMode::Clock),
-        "pomodoro" => Some(DisplayMode::Pomodoro),
-        "timer" => Some(DisplayMode::Timer),
-        "stopwatch" => Some(DisplayMode::Stopwatch),
-        "worldclock" | "world-clock" | "world" => Some(DisplayMode::WorldClock),
-        "countdown" | "life" => Some(DisplayMode::Countdown),
-        _ => None,
-    }
+    Some(match normalized(s).as_str() {
+        "clock" => DisplayMode::Clock,
+        "pomodoro" => DisplayMode::Pomodoro,
+        "timer" => DisplayMode::Timer,
+        "stopwatch" => DisplayMode::Stopwatch,
+        "worldclock" | "world" => DisplayMode::WorldClock,
+        "countdown" | "life" => DisplayMode::Countdown,
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -1104,13 +1103,46 @@ mod mouse_tests {
             RootMouseAction::Quit
         );
     }
+
+    /// Every footer button, at every terminal width it wraps at, resolves a click
+    /// anywhere on it to its own key, and a click between buttons to nothing.
+    #[test]
+    fn every_footer_cell_resolves_to_the_button_drawn_there() {
+        let mode = TimerMode::new(5);
+        let actions = mode.all_footer_actions();
+        for width in 1..=120 {
+            let area = ratatui::layout::Rect::new(0, 0, width, 30);
+            let height = render::footer_height(width, &actions);
+            let footer = ratatui::layout::Rect::new(0, 30 - height, width, height);
+            let buttons = render::footer_layout(footer, &actions);
+            assert_eq!(buttons.len(), actions.len());
+            for row in 0..30 {
+                for column in 0..width {
+                    let under: Vec<_> = buttons
+                        .iter()
+                        .filter(|button| button.area.contains((column, row).into()))
+                        .collect();
+                    // Buttons only overlap when the terminal is narrower than one of them.
+                    assert!(under.len() <= 1 || width < 19, "{width}: ({column}, {row})");
+                    assert_eq!(
+                        footer_key_at(&mode, area, column, row),
+                        under.first().map(|button| button.action.key_code)
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
 
+    use ratatui::{Terminal, backend::TestBackend};
+    use sigye_config::CountdownEvent;
+
     use super::*;
+    use crate::dialog::test_helpers::contains_text;
 
     fn quiet_app() -> App {
         let mut app = App::new(Config {
@@ -1129,38 +1161,486 @@ mod tests {
             .expect("mode is registered")
     }
 
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    const MODES: usize = 6;
+    const OVERLAYS: [&str; 6] = [
+        "none",
+        "settings",
+        "modes",
+        "countdowns",
+        "countdown form",
+        "help",
+    ];
+
+    /// The app showing mode `mode` with overlay `overlay` (an index into `OVERLAYS`).
+    fn app_showing(mode: usize, overlay: usize, with_events: bool) -> App {
+        let mut app = quiet_app();
+        assert_eq!(app.modes.len(), MODES);
+        if with_events {
+            let event = |name: &str, target: &str, since| CountdownEvent {
+                name: name.into(),
+                target: target.into(),
+                since,
+            };
+            app.ctx.config.countdown_events = vec![
+                event("Launch", "2999-01-01", false),
+                event("Sober", "2023-02-14T08:00:00", true),
+                event("Broken", "not a date", false),
+            ];
+            app.ctx.sunrise_sunset = Some(("06:00 AM".into(), "06:00 PM".into()));
+            mode_mut::<StopwatchMode>(&mut app).laps = vec![1_000, 2_500, 61_000];
+        }
+        app.active_mode_index = mode;
+        match overlay {
+            0 => {}
+            1 => app.open_settings(),
+            2 => app.open_mode_dialog(),
+            3 => app.open_countdown_dialog(),
+            4 => {
+                app.open_countdown_dialog();
+                app.handle_countdown_dialog_key(key(KeyCode::Char('a')));
+            }
+            _ => app.show_help = true,
+        }
+        app
+    }
+
+    fn draw(app: &mut App, width: u16, height: u16) -> Terminal<TestBackend> {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| app.render(frame)).unwrap();
+        terminal
+    }
+
+    /// Regression property for the settings dialog underflowing in a short
+    /// terminal, widened to the whole app: every mode under every overlay draws at
+    /// every terminal size up to 9 x 9, every height of an 80-column terminal, and
+    /// some extreme shapes, without panicking. Selections are moved between sizes
+    /// so scrolling is exercised.
     #[test]
-    fn ctrl_c_quits_even_with_a_dialog_or_help_open() {
-        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
-        for open in [
-            App::open_settings,
-            App::open_mode_dialog,
-            |app: &mut App| app.show_help = true,
-        ] {
-            let mut app = quiet_app();
-            app.running = true;
-            open(&mut app);
+    fn every_screen_renders_at_every_terminal_size() {
+        let sizes: Vec<(u16, u16)> = (0..=9)
+            .flat_map(|w| (0..=9).map(move |h| (w, h)))
+            .chain((10..=45).map(|h| (80, h)))
+            .chain([(120, 40), (300, 100), (1, 100), (400, 1), (30, 30)])
+            .collect();
+        // One thread per mode: each size is a fresh layout to solve, which is slow
+        // in a debug build.
+        std::thread::scope(|scope| {
+            for mode in 0..MODES {
+                let sizes = &sizes;
+                scope.spawn(move || {
+                    for overlay in 0..OVERLAYS.len() {
+                        // The plain app differs only where a mode has an empty state.
+                        for with_events in [true, false] {
+                            if !with_events && overlay != 0 {
+                                continue;
+                            }
+                            let mut app = app_showing(mode, overlay, with_events);
+                            for (step, &(width, height)) in sizes.iter().enumerate() {
+                                draw(&mut app, width, height);
+                                if step % 3 == 0 {
+                                    app.on_key_event(key(KeyCode::Down));
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
+    }
 
-            app.on_key_event(ctrl_c);
-
-            assert!(!app.running);
+    /// The same for the clock's other faces: every font, tall or wide, in every
+    /// display format, with the colon blinking, on small and ordinary terminals.
+    #[test]
+    fn the_clock_renders_in_every_font_and_format_at_any_size() {
+        let mut app = quiet_app();
+        app.ctx.colon_blink = true;
+        app.ctx.time_format = sigye_core::TimeFormat::TwelveHour;
+        app.ctx.color_theme = ColorTheme::GradientFire;
+        app.ctx.animation_style = sigye_core::AnimationStyle::Wave;
+        let fonts: Vec<String> = app
+            .ctx
+            .font_registry
+            .list_fonts()
+            .iter()
+            .map(|f| f.to_string())
+            .collect();
+        for font in fonts {
+            app.ctx.current_font = font;
+            for _format in 0..4 {
+                app.on_key_event(key(KeyCode::Char('f')));
+                for (width, height) in [(0, 0), (1, 1), (7, 3), (20, 10), (80, 24), (500, 60)] {
+                    draw(&mut app, width, height);
+                }
+            }
         }
     }
 
+    /// Regression property for the help overlay cut one row short: on any terminal
+    /// tall enough to hold it, the closing hint is on screen.
     #[test]
-    fn a_running_timer_finishes_while_another_mode_is_shown() {
-        let mut app = quiet_app();
-        let timer = mode_mut::<TimerMode>(&mut app);
-        timer.toggle();
-        // Back-date by seconds only: on Windows `Instant` counts from boot.
-        timer.remaining_secs = 1;
-        timer.last_tick = Instant::now() - Duration::from_millis(1500);
-        app.active_mode_index = 0;
+    fn the_help_overlay_shows_its_closing_hint_on_any_terminal_that_fits_it() {
+        let mut app = app_showing(0, 5, false);
+        let mut shortest = None;
+        for height in 30..=60 {
+            for width in [60, 61, 200] {
+                let terminal = draw(&mut app, width, height);
+                let shown = contains_text(terminal.backend(), "Press any key or click to close");
+                if shown {
+                    shortest.get_or_insert(height);
+                }
+                assert_eq!(shown, shortest.is_some(), "{width}x{height}");
+            }
+        }
+        assert!(shortest.is_some_and(|height| height <= 45), "{shortest:?}");
+    }
 
-        app.update_modes();
+    /// Regression property for Ctrl+C being swallowed by dialogs: it quits from
+    /// every mode under every overlay, in either letter case.
+    #[test]
+    fn ctrl_c_quits_from_every_screen() {
+        for mode in 0..MODES {
+            for (overlay, overlay_name) in OVERLAYS.iter().enumerate() {
+                for letter in ['c', 'C'] {
+                    let mut app = app_showing(mode, overlay, true);
+                    app.running = true;
 
-        assert_eq!(app.modes[0].display_mode(), DisplayMode::Clock);
-        assert!(mode_mut::<TimerMode>(&mut app).completed);
-        assert!(app.ctx.flash_intensity > 0.0);
+                    app.on_key_event(KeyEvent::new(KeyCode::Char(letter), KeyModifiers::CONTROL));
+
+                    assert!(!app.running, "mode {mode} under {overlay_name}");
+                }
+            }
+        }
+    }
+
+    /// Regression property for timers frozen while another mode was shown: a
+    /// running Timer or Pomodoro finishes whichever mode is on screen.
+    #[test]
+    fn running_timers_finish_whichever_mode_is_shown() {
+        for shown in 0..MODES {
+            let mut app = quiet_app();
+            // Back-date by seconds only: on Windows `Instant` counts from boot.
+            let due = Instant::now() - Duration::from_millis(1500);
+            let timer = mode_mut::<TimerMode>(&mut app);
+            timer.toggle();
+            (timer.remaining_secs, timer.last_tick) = (1, due);
+            let ctx = RenderContext::for_test();
+            let pomodoro = mode_mut::<PomodoroMode>(&mut app);
+            pomodoro.toggle(&ctx);
+            (pomodoro.remaining_secs, pomodoro.last_tick) = (1, due);
+            app.active_mode_index = shown;
+
+            app.update_modes();
+
+            assert!(mode_mut::<TimerMode>(&mut app).completed, "shown: {shown}");
+            let pomodoro = mode_mut::<PomodoroMode>(&mut app);
+            assert_eq!(pomodoro.sessions_completed, 1, "shown: {shown}");
+            assert!(pomodoro.phase.is_break());
+            assert!(app.ctx.flash_intensity > 0.0);
+        }
+    }
+
+    /// Regression property for a flash that never faded in some modes: it has
+    /// decayed to nothing after its decay time whichever mode is shown. (The clock
+    /// is left out: it starts a flash of its own whenever the second changes.)
+    #[test]
+    fn the_flash_decays_in_every_mode() {
+        for shown in 1..MODES {
+            let mut app = quiet_app();
+            app.active_mode_index = shown;
+            app.ctx.trigger_flash(1.0);
+            app.ctx.flash_start = Some(Instant::now() - Duration::from_secs(2));
+
+            app.update_modes();
+
+            assert_eq!(app.ctx.flash_intensity, 0.0, "shown: {shown}");
+        }
+    }
+
+    /// Everything the settings dialog can change, as the running app sees it.
+    fn live_settings(app: &App) -> Vec<String> {
+        let (ctx, config) = (&app.ctx, &app.ctx.config);
+        vec![
+            ctx.current_font.clone(),
+            format!("{:?}", ctx.color_theme),
+            format!("{:?}", ctx.time_format),
+            ctx.show_seconds.to_string(),
+            format!("{:?}", ctx.animation_style),
+            format!("{:?}", ctx.animation_speed),
+            format!("{:?}", ctx.background_style),
+            ctx.colon_blink.to_string(),
+            config.pomodoro_work_mins.to_string(),
+            config.pomodoro_break_mins.to_string(),
+            config.pomodoro_long_break_mins.to_string(),
+            config.pomodoro_sound.to_string(),
+            config.desktop_notifications.to_string(),
+            config.timer_duration_mins.to_string(),
+        ]
+    }
+
+    /// The same settings as they would be written to the config file.
+    fn saved_settings(app: &App) -> Vec<String> {
+        let config = &app.ctx.config;
+        vec![
+            config.font_name.clone(),
+            format!("{:?}", config.color_theme),
+            format!("{:?}", config.time_format),
+            config.show_seconds.to_string(),
+            format!("{:?}", config.animation_style),
+            format!("{:?}", config.animation_speed),
+            format!("{:?}", config.background_style),
+            config.colon_blink.to_string(),
+            config.pomodoro_work_mins.to_string(),
+            config.pomodoro_break_mins.to_string(),
+            config.pomodoro_long_break_mins.to_string(),
+            config.pomodoro_sound.to_string(),
+            config.desktop_notifications.to_string(),
+            config.timer_duration_mins.to_string(),
+        ]
+    }
+
+    /// Regression property for the notification toggle that needed a restart,
+    /// for all fourteen settings: changing one in the dialog changes exactly that
+    /// setting in the running app at once, Esc puts it back, and Enter saves it.
+    #[test]
+    fn every_setting_previews_live_reverts_on_cancel_and_saves_on_enter() {
+        for field in 0..14 {
+            for confirm in [KeyCode::Esc, KeyCode::Enter] {
+                let mut app = quiet_app();
+                let before = live_settings(&app);
+                assert_eq!(saved_settings(&app), before);
+
+                app.on_key_event(key(KeyCode::Char('s')));
+                for _ in 0..field {
+                    app.on_key_event(key(KeyCode::Down));
+                }
+                app.on_key_event(key(KeyCode::Right));
+
+                let previewed = live_settings(&app);
+                let changed: Vec<usize> = (0..14).filter(|&i| previewed[i] != before[i]).collect();
+                assert_eq!(changed.len(), 1, "field {field} changed {changed:?}");
+
+                app.on_key_event(key(confirm));
+                assert!(!app.settings_dialog.visible);
+                let expected = if confirm == KeyCode::Enter {
+                    previewed
+                } else {
+                    before
+                };
+                assert_eq!(live_settings(&app), expected, "field {field}");
+                assert_eq!(saved_settings(&app), expected, "field {field}");
+            }
+        }
+    }
+
+    /// Regression property for hints left on screen in screensaver mode: no mode
+    /// draws any of its footer actions there, and every mode draws all of them
+    /// otherwise.
+    #[test]
+    fn screensaver_mode_hides_every_footer_hint_in_every_mode() {
+        for mode in 0..MODES {
+            for with_events in [false, true] {
+                for screensaver in [false, true] {
+                    let mut app = app_showing(mode, 0, with_events);
+                    app.ctx.screensaver_mode = screensaver;
+                    let terminal = draw(&mut app, 160, 50);
+                    for action in app.modes[mode].all_footer_actions() {
+                        let hint = format!("[{}] {}", action.key_label, action.label);
+                        let shown = contains_text(terminal.backend(), &hint);
+                        assert_eq!(shown, !screensaver, "mode {mode}: {hint}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A snapshot of everything a stray mouse event could disturb.
+    fn ui_state(app: &App) -> String {
+        format!(
+            "{} {} {} {:?} {:?} {:?} {:?}",
+            app.running,
+            app.active_mode_index,
+            app.show_help,
+            app.settings_dialog,
+            app.mode_dialog,
+            app.countdown_dialog,
+            live_settings(app),
+        )
+    }
+
+    /// Regression property for mouse-event flooding and for clicks that fired on
+    /// press: nothing but a left-button release or a wheel step changes anything,
+    /// in any mode, under any overlay. A left press is tried on every cell; the
+    /// other events on every third.
+    #[test]
+    fn only_a_left_release_or_the_wheel_does_anything() {
+        use MouseButton::{Left, Middle, Right};
+        let inert = [
+            MouseEventKind::Down(Left),
+            MouseEventKind::Down(Right),
+            MouseEventKind::Down(Middle),
+            MouseEventKind::Up(Right),
+            MouseEventKind::Up(Middle),
+            MouseEventKind::Drag(Left),
+            MouseEventKind::Drag(Right),
+            MouseEventKind::Drag(Middle),
+            MouseEventKind::Moved,
+            MouseEventKind::ScrollLeft,
+            MouseEventKind::ScrollRight,
+        ];
+        for mode in 0..MODES {
+            for (overlay, overlay_name) in OVERLAYS.iter().enumerate() {
+                let mut app = app_showing(mode, overlay, true);
+                app.running = true;
+                draw(&mut app, 80, 24);
+                let before = ui_state(&app);
+                for (i, kind) in inert.into_iter().enumerate() {
+                    for cell in (0..80 * 24).step_by(if i == 0 { 1 } else { 3 }) {
+                        app.on_mouse_event(MouseEvent {
+                            kind,
+                            column: cell % 80,
+                            row: cell / 80,
+                            modifiers: KeyModifiers::NONE,
+                        });
+                    }
+                    assert_eq!(ui_state(&app), before, "{kind:?} under {overlay_name}");
+                }
+            }
+        }
+    }
+
+    /// Regression property for `--bg` being registered as `--background`, widened
+    /// to the values: both spellings of the flag parse, and every background,
+    /// theme and mode can be selected by the name the app itself shows for it.
+    #[test]
+    fn every_name_the_app_shows_is_accepted_on_the_command_line() {
+        for flag in ["--bg", "--background"] {
+            let cli = Cli::try_parse_from(["sigye", flag, "matrix"]).unwrap();
+            assert_eq!(cli.background.as_deref(), Some("matrix"));
+        }
+
+        let mut background = BackgroundStyle::default();
+        let mut theme = ColorTheme::default();
+        let mut mode = DisplayMode::default();
+        for _ in 0..32 {
+            for name in [background.display_name(), &format!("{background:?}")] {
+                assert_eq!(parse_background_style(name), Some(background), "{name}");
+                assert_eq!(
+                    parse_background_style(&name.to_uppercase()),
+                    Some(background)
+                );
+            }
+            for name in [theme.display_name(), &format!("{theme:?}")] {
+                assert_eq!(parse_color_theme(name), Some(theme), "{name}");
+            }
+            for name in [mode.display_name(), &format!("{mode:?}")] {
+                assert_eq!(parse_display_mode(name), Some(mode), "{name}");
+            }
+            (background, theme, mode) = (background.next(), theme.next(), mode.next());
+        }
+        assert_eq!(parse_background_style("no such background"), None);
+    }
+
+    /// Invariant: the config file is user input, so no value in it may crash the
+    /// app. Every number at its extremes, with every timer started and run to
+    /// completion and every mode drawn.
+    #[test]
+    fn no_number_in_the_config_can_crash_the_app() {
+        for value in [0, 1, u32::MAX / 60, u32::MAX / 60 + 1, u32::MAX] {
+            let mut app = App::new(Config {
+                pomodoro_work_mins: value,
+                pomodoro_break_mins: value,
+                pomodoro_long_break_mins: value,
+                pomodoro_sessions_until_long: value,
+                pomodoro_sessions_completed: value,
+                pomodoro_total_focus_mins: value,
+                timer_duration_mins: value,
+                pomodoro_sound: false,
+                desktop_notifications: false,
+                ..Config::default()
+            });
+            app.ctx.config_path = context::test_config_path();
+            for mode in 0..MODES {
+                app.active_mode_index = mode;
+                draw(&mut app, 80, 24);
+                app.on_key_event(key(KeyCode::Char(' ')));
+                for _phase in 0..3 {
+                    let due = Instant::now() - Duration::from_secs(2);
+                    let pomodoro = mode_mut::<PomodoroMode>(&mut app);
+                    (pomodoro.remaining_secs, pomodoro.last_tick) = (1, due);
+                    draw(&mut app, 80, 24);
+                    app.on_key_event(key(KeyCode::Char(' ')));
+                    app.on_key_event(key(KeyCode::Char('n')));
+                    app.on_key_event(key(KeyCode::Char('r')));
+                    app.on_key_event(key(KeyCode::Char('+')));
+                }
+            }
+            app.open_settings();
+            for _ in 0..14 {
+                app.on_key_event(key(KeyCode::Right));
+                app.on_key_event(key(KeyCode::Left));
+                app.on_key_event(key(KeyCode::Left));
+                app.on_key_event(key(KeyCode::Down));
+                draw(&mut app, 80, 24);
+            }
+        }
+    }
+
+    /// Not a test: prints startup and per-frame timings for the shipped profile.
+    /// `cargo test --release -p sigye --bin sigye bench -- --ignored --nocapture`
+    #[test]
+    #[ignore = "benchmark; prints timings"]
+    fn bench() {
+        use ratatui::{Terminal, backend::TestBackend};
+        fn time(label: &str, runs: u32, mut run: impl FnMut()) {
+            let start = Instant::now();
+            for _ in 0..runs {
+                run();
+            }
+            let micros = start.elapsed().as_secs_f64() * 1e6 / f64::from(runs);
+            println!("{label:<34} {micros:>10.1} us");
+        }
+
+        time("startup FontRegistry::new", 50, || {
+            std::hint::black_box(FontRegistry::new());
+        });
+        time("startup App::new", 50, || {
+            std::hint::black_box(quiet_app());
+        });
+        // Fonts are parsed when first drawn, so startup is not over until a frame is.
+        time("startup App::new + first frame", 50, || {
+            let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+            let mut app = quiet_app();
+            terminal.draw(|frame| app.render(frame)).unwrap();
+        });
+        for (width, height) in [(80, 24), (200, 60)] {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            time(
+                &format!("frame {width}x{height} (empty draw)"),
+                1000,
+                || {
+                    terminal.draw(|_| {}).unwrap();
+                },
+            );
+            let mut style = BackgroundStyle::None;
+            loop {
+                if style != BackgroundStyle::Weather {
+                    let mut app = quiet_app();
+                    app.ctx.background_style = style;
+                    app.update_background_monitors();
+                    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+                    time(&format!("frame {width}x{height} {style:?}"), 1000, || {
+                        terminal.draw(|frame| app.render(frame)).unwrap();
+                    });
+                }
+                style = style.next();
+                if style == BackgroundStyle::None {
+                    break;
+                }
+            }
+        }
     }
 }

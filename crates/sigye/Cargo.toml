@@ -17,7 +17,9 @@ sigye-core.workspace = true
 sigye-config.workspace = true
 sigye-fonts.workspace = true
 sigye-background.workspace = true
-ratatui.workspace = true
+# The layout cache is for the app, which lays out the same areas every frame; the
+# library crates do no layout, so it stays out of their published manifests.
+ratatui = { workspace = true, features = ["layout-cache"] }
 crossterm.workspace = true
 chrono.workspace = true
 color-eyre.workspace = true

@@ -427,20 +427,60 @@ mod tests {
     use super::*;
     use crate::dialog::test_helpers::contains_text;
 
+    /// Regression property for flashes cut short by the units below them: from
+    /// several starting times to every second of the day, a change flashes at the
+    /// strength of the largest unit that changed, and all three units are recorded
+    /// so the same time on the next frame is no change at all.
     #[test]
-    fn each_time_change_flashes_once_at_the_largest_changed_unit() {
+    fn every_time_change_flashes_once_at_the_largest_changed_unit() {
         let mut mode = ClockMode::new();
-        (mode.last_hour, mode.last_minute, mode.last_second) = (9, 59, 59);
-
-        assert_eq!(mode.record_time(10, 0, 0), Some(1.0));
-        assert_eq!(mode.record_time(10, 0, 0), None);
-        assert_eq!(mode.record_time(10, 1, 0), Some(0.7));
-        assert_eq!(mode.record_time(10, 1, 0), None);
-        assert_eq!(mode.record_time(10, 1, 1), Some(0.3));
+        for previous in [(0, 0, 0), (9, 59, 59), (12, 30, 15), (23, 59, 59)] {
+            for hour in 0..24 {
+                for minute in 0..60 {
+                    for second in 0..60 {
+                        (mode.last_hour, mode.last_minute, mode.last_second) = previous;
+                        let expected = if hour != previous.0 {
+                            Some(1.0)
+                        } else if minute != previous.1 {
+                            Some(0.7)
+                        } else if second != previous.2 {
+                            Some(0.3)
+                        } else {
+                            None
+                        };
+                        assert_eq!(mode.record_time(hour, minute, second), expected);
+                        assert_eq!(mode.record_time(hour, minute, second), None);
+                    }
+                }
+            }
+        }
     }
 
+    /// Regression property for a year bar that stood still all day: through every
+    /// hour of a common and a leap year, year progress strictly rises, stays in
+    /// `0.0..1.0`, and the day bar is the fraction of the day gone.
     #[test]
-    fn year_progress_includes_the_elapsed_part_of_today() {
+    fn year_progress_rises_through_every_hour_of_the_year() {
+        for year in [2026, 2028] {
+            let mut previous = -1.0;
+            let mut date = chrono::NaiveDate::from_ymd_opt(year, 1, 1).unwrap();
+            while date.year() == year {
+                for hour in 0..24 {
+                    let (day, year) = day_and_year_progress(&date.and_hms_opt(hour, 0, 0).unwrap());
+                    assert_eq!(day, f64::from(hour) / 24.0);
+                    assert!(
+                        year > previous && (0.0..1.0).contains(&year),
+                        "{date} {hour}h"
+                    );
+                    previous = year;
+                }
+                date = date.succ_opt().unwrap();
+            }
+            let last_second = date.pred_opt().unwrap().and_hms_opt(23, 59, 59).unwrap();
+            let (day, year) = day_and_year_progress(&last_second);
+            assert!(year > previous && year < 1.0 && day < 1.0);
+        }
+
         let at = |y, m, d, h| {
             let date = chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap();
             day_and_year_progress(&date.and_hms_opt(h, 0, 0).unwrap())

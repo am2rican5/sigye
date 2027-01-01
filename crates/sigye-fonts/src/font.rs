@@ -14,38 +14,28 @@ pub struct Font {
 }
 
 impl Font {
+    /// The rows for `ch`, or for a space if the font has no such character.
+    fn glyph(&self, ch: char) -> Option<&Vec<String>> {
+        self.chars.get(&ch).or_else(|| self.chars.get(&' '))
+    }
+
     /// Render text using this font.
     ///
     /// Returns a vector of strings, one for each line of the output.
     pub fn render_text(&self, text: &str) -> Vec<String> {
         let mut lines: Vec<String> = vec![String::new(); self.height];
-
-        for ch in text.chars() {
-            if let Some(char_lines) = self.chars.get(&ch) {
-                for (i, char_line) in char_lines.iter().enumerate() {
-                    if i < lines.len() {
-                        lines[i].push_str(char_line);
-                    }
-                }
-            } else if let Some(space_lines) = self.chars.get(&' ') {
-                // Use space for unknown characters
-                for (i, space_line) in space_lines.iter().enumerate() {
-                    if i < lines.len() {
-                        lines[i].push_str(space_line);
-                    }
-                }
+        for glyph in text.chars().filter_map(|ch| self.glyph(ch)) {
+            for (line, row) in lines.iter_mut().zip(glyph) {
+                line.push_str(row);
             }
         }
-
         lines
     }
 
-    /// Get the width of a character.
+    /// Get the width of a character as `render_text` draws it.
     pub fn char_width(&self, ch: char) -> usize {
-        self.chars
-            .get(&ch)
-            .and_then(|lines| lines.first())
-            .map(|line| line.chars().count())
-            .unwrap_or(0)
+        self.glyph(ch)
+            .and_then(|rows| rows.first())
+            .map_or(0, |row| row.chars().count())
     }
 }

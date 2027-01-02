@@ -1148,6 +1148,41 @@ mod tests {
     }
 
     #[test]
+    fn cancelling_settings_preserves_a_paused_timer() {
+        let mut app = quiet_app();
+        let timer = mode_mut::<TimerMode>(&mut app);
+        timer.toggle();
+        timer.remaining_secs = 87;
+        timer.toggle();
+
+        app.open_settings();
+        app.on_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+
+        let timer = mode_mut::<TimerMode>(&mut app);
+        assert!(!timer.running);
+        assert_eq!(timer.remaining_secs, 87);
+    }
+
+    #[test]
+    fn settings_preview_preserves_a_paused_cli_timer() {
+        let cli = Cli::parse_from(["sigye", "--timer", "10"]);
+        let mut app = App::new_with_cli(cli, Config::default());
+        let timer = mode_mut::<TimerMode>(&mut app);
+        timer.remaining_secs = 480;
+        timer.toggle();
+
+        app.open_settings();
+        app.settings_dialog.timer_duration_mins = 2;
+        app.apply_preview();
+        assert_eq!(mode_mut::<TimerMode>(&mut app).remaining_secs, 480);
+
+        app.cancel_settings();
+        let timer = mode_mut::<TimerMode>(&mut app);
+        timer.toggle();
+        assert_eq!(timer.remaining_secs, 480);
+    }
+
+    #[test]
     fn a_running_timer_finishes_while_another_mode_is_shown() {
         let mut app = quiet_app();
         let timer = mode_mut::<TimerMode>(&mut app);

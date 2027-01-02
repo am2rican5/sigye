@@ -29,7 +29,10 @@ pub fn clamp_mins(mins: u32) -> u32 {
 
 /// Countdown timer display mode.
 pub struct TimerMode {
+    /// Duration to use on reset.
     pub duration_secs: u32,
+    /// Duration captured on first start, kept across pauses and settings previews.
+    run_duration_secs: Option<u32>,
     pub remaining_secs: u32,
     pub running: bool,
     pub last_tick: Instant,
@@ -42,6 +45,7 @@ impl TimerMode {
         let secs = clamp_mins(duration_mins) * 60;
         Self {
             duration_secs: secs,
+            run_duration_secs: None,
             remaining_secs: secs,
             running: false,
             last_tick: Instant::now(),
@@ -53,18 +57,17 @@ impl TimerMode {
     pub fn toggle(&mut self) {
         if self.completed {
             self.reset();
-            self.running = true;
+        }
+        self.running = !self.running;
+        if self.running {
+            self.run_duration_secs.get_or_insert(self.duration_secs);
             self.last_tick = Instant::now();
-        } else {
-            self.running = !self.running;
-            if self.running {
-                self.last_tick = Instant::now();
-            }
         }
     }
 
     /// Reset the timer to the full duration.
     pub fn reset(&mut self) {
+        self.run_duration_secs = None;
         self.remaining_secs = self.duration_secs;
         self.running = false;
         self.completed = false;
@@ -78,18 +81,24 @@ impl TimerMode {
         ctx.config.timer_duration_mins = mins;
         let _ = ctx.save_config();
 
-        // If not running, also update remaining
+        // Explicit +/- adjustments still resize a paused timer immediately.
         if !self.running && !self.completed {
+            self.reset();
+        }
+    }
+
+    /// Settings resize an idle timer immediately, or take effect on the next reset.
+    pub fn sync_duration(&mut self, mins: u32) {
+        self.duration_secs = clamp_mins(mins) * 60;
+        if self.run_duration_secs.is_none() {
             self.remaining_secs = self.duration_secs;
         }
     }
 
-    /// Sync duration from a config change (e.g., settings dialog).
-    pub fn sync_duration(&mut self, mins: u32) {
-        self.duration_secs = clamp_mins(mins) * 60;
-        if !self.running && !self.completed {
-            self.remaining_secs = self.duration_secs;
-        }
+    fn progress(&self) -> f64 {
+        self.run_duration_secs.map_or(0.0, |duration| {
+            1.0 - self.remaining_secs as f64 / duration as f64
+        })
     }
 }
 
@@ -170,11 +179,7 @@ impl Mode for TimerMode {
         render::render_centered_text(frame, chunks[2], status_text, status_color);
 
         // Progress bar
-        let progress = if self.duration_secs > 0 {
-            1.0 - (self.remaining_secs as f64 / self.duration_secs as f64)
-        } else {
-            1.0
-        };
+        let progress = self.progress();
         let bar_color = if self.completed {
             Color::Red
         } else {
@@ -240,6 +245,27 @@ mod tests {
         timer.adjust_duration(1, &mut ctx);
         assert_eq!(timer.duration_secs, 99 * 60);
         assert_eq!(ctx.config.timer_duration_mins, 99);
+    }
+
+    #[test]
+    fn settings_resize_only_idle_timers_and_leave_progress_intact_until_reset() {
+        let mut timer = TimerMode::new(5);
+        timer.sync_duration(10);
+        assert_eq!(timer.remaining_secs, 600);
+
+        timer.toggle();
+        timer.remaining_secs = 450;
+        timer.sync_duration(2);
+        assert_eq!(timer.progress(), 0.25);
+        timer.toggle();
+        timer.sync_duration(3);
+        timer.toggle();
+        assert_eq!(timer.remaining_secs, 450);
+        assert_eq!(timer.progress(), 0.25);
+
+        timer.reset();
+        assert_eq!(timer.remaining_secs, 180);
+        assert_eq!(timer.progress(), 0.0);
     }
 
     #[test]
